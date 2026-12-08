@@ -79,8 +79,7 @@ struct SubjectsView: View {
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     Task {
-                                        let res = await store.bridge.deleteSubject(subjectId: status.subject.id)
-                                        store.handleResult(res)
+                                        await store.runAction { try await store.bridge.deleteSubject(subjectId: status.subject.id) }
                                     }
                                 } label: {
                                     Label("Удалить", systemImage: "trash")
@@ -236,18 +235,19 @@ struct SubjectEditorSheet: View {
         defer { isSaving = false }
         let examEpoch: KotlinLong? = hasExamDate ? KotlinLong(value: OmniDateFormat.epochDayFromDate(examDate)) : nil
         let days = selectedDays.sorted().map { KotlinInt(value: $0) }
-        let res = await store.bridge.createOrUpdateSubject(
-            id: existing?.id,
-            name: name,
-            targetGrade: targetGrade,
-            examEpochDay: examEpoch,
-            weeklyClassHours: Float(weeklyHours),
-            submissionDays: days,
-            gradingSystem: gradingSystem,
-            passThreshold: passThreshold,
-            freeformNotes: freeformNotes
-        )
-        store.handleResult(res)
+        let res = await store.runAction {
+            try await store.bridge.createOrUpdateSubject(
+                id: existing?.id,
+                name: name,
+                targetGrade: targetGrade,
+                examEpochDay: examEpoch,
+                weeklyClassHours: Float(weeklyHours),
+                submissionDays: days,
+                gradingSystem: gradingSystem,
+                passThreshold: passThreshold,
+                freeformNotes: freeformNotes
+            )
+        }
         if res.ok { dismiss() }
     }
 }
@@ -312,11 +312,12 @@ struct ImportScheduleSheet: View {
     private func runImport() async {
         isImporting = true
         defer { isImporting = false }
-        let res = await store.bridge.importSubjectsFromSchedule(
-            scheduleUrlOrHtml: scheduleInput,
-            groupCode: groupCode
-        )
-        store.handleResult(res)
+        let res = await store.runAction {
+            try await store.bridge.importSubjectsFromSchedule(
+                scheduleUrlOrHtml: scheduleInput,
+                groupCode: groupCode
+            )
+        }
         if res.ok { dismiss() }
     }
 }

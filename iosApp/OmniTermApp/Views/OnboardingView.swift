@@ -104,14 +104,15 @@ struct OnboardingView: View {
     private func finishOnboarding() async {
         isSaving = true
         defer { isSaving = false }
-        let res = await store.bridge.completeOnboarding(
-            fullName: fullName,
-            groupCode: groupCode,
-            provider: selectedProvider,
-            apiKey: apiKey,
-            customBaseUrl: customBaseUrl,
-            modelId: modelId
-        )
-        store.handleResult(res)
+        await store.runAction {
+            try await store.bridge.completeOnboarding(
+                fullName: fullName,
+                groupCode: groupCode,
+                provider: selectedProvider,
+                apiKey: apiKey,
+                customBaseUrl: customBaseUrl,
+                modelId: modelId
+            )
+        }
     }
 }

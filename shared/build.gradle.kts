@@ -8,11 +8,15 @@ plugins {
 kotlin {
     val xcframeworkName = "OmniTermShared"
     val xcf = XCFramework(xcframeworkName)
+    val iosDeviceOnly = providers.gradleProperty("omniterm.iosDeviceOnly").orNull == "true"
 
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64(),
-    ).forEach { target ->
+    val iosTargets = if (iosDeviceOnly) {
+        listOf(iosArm64())
+    } else {
+        listOf(iosArm64(), iosSimulatorArm64())
+    }
+
+    iosTargets.forEach { target ->
         target.binaries.framework {
             baseName = xcframeworkName
             isStatic = true

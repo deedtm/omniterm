@@ -172,8 +172,6 @@ struct AiJobStatusBanner: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .omniGlassSurface(cornerRadius: 16, interactive: true)
-        case .else:
-            EmptyView()
         }
     }
 }

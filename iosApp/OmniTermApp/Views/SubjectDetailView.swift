@@ -73,8 +73,9 @@ struct SubjectDetailView: View {
 
                 Button {
                     Task {
-                        let res = await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
-                        store.handleResult(res)
+                        await store.runAction {
+                            try await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
+                        }
                     }
                 } label: {
                     Label("Собрать паспорт курса через ИИ", systemImage: "sparkles")
@@ -131,8 +132,9 @@ struct SubjectDetailView: View {
                                 Spacer()
                                 Button("Закрыть") {
                                     Task {
-                                        let res = await store.bridge.resolveSubjectFact(subjectId: liveSubject.id, factId: fact.id)
-                                        store.handleResult(res)
+                                        await store.runAction {
+                                            try await store.bridge.resolveSubjectFact(subjectId: liveSubject.id, factId: fact.id)
+                                        }
                                     }
                                 }
                                 .font(.caption)
@@ -160,8 +162,7 @@ struct SubjectDetailView: View {
                         HStack(spacing: 10) {
                             Button {
                                 Task {
-                                    let res = await store.bridge.toggleChecklistDone(itemId: item.id)
-                                    store.handleResult(res)
+                                    await store.runAction { try await store.bridge.toggleChecklistDone(itemId: item.id) }
                                 }
                             } label: {
                                 Image(systemName: item.status == .done ? "checkmark.circle.fill" : "circle")
@@ -184,8 +185,7 @@ struct SubjectDetailView: View {
                         .swipeActions {
                             Button(role: .destructive) {
                                 Task {
-                                    let res = await store.bridge.deleteChecklistItem(itemId: item.id)
-                                    store.handleResult(res)
+                                    await store.runAction { try await store.bridge.deleteChecklistItem(itemId: item.id) }
                                 }
                             } label: {
                                 Label("Удалить", systemImage: "trash")
@@ -229,8 +229,7 @@ struct SubjectDetailView: View {
                         .swipeActions {
                             Button(role: .destructive) {
                                 Task {
-                                    let res = await store.bridge.deleteSource(sourceId: src.id)
-                                    store.handleResult(res)
+                                    await store.runAction { try await store.bridge.deleteSource(sourceId: src.id) }
                                 }
                             } label: {
                                 Label("Удалить", systemImage: "trash")
@@ -314,12 +313,13 @@ struct SubjectDetailView: View {
             case .success(let urls):
                 if let url = urls.first, let imported = store.copyImportedFileToSandbox(url: url) {
                     Task {
-                        let res = await store.bridge.attachLocalDocument(
-                            subjectId: liveSubject.id,
-                            fileUri: imported.uriString,
-                            displayName: imported.displayName
-                        )
-                        store.handleResult(res)
+                        await store.runAction {
+                            try await store.bridge.attachLocalDocument(
+                                subjectId: liveSubject.id,
+                                fileUri: imported.uriString,
+                                displayName: imported.displayName
+                            )
+                        }
                     }
                 }
             case .failure(let error):
@@ -331,13 +331,11 @@ struct SubjectDetailView: View {
     private func syncThisSubject() async {
         isSyncing = true
         defer { isSyncing = false }
-        let res = await store.bridge.syncSubjectSources(subjectId: liveSubject.id)
-        store.handleResult(res)
+        await store.runAction { try await store.bridge.syncSubjectSources(subjectId: liveSubject.id) }
     }
 
     private func setTemperature(_ temp: CourseTemperature?) async {
-        let res = await store.bridge.setSubjectManualTemperature(subjectId: liveSubject.id, temp: temp)
-        store.handleResult(res)
+        await store.runAction { try await store.bridge.setSubjectManualTemperature(subjectId: liveSubject.id, temp: temp) }
     }
 }
 
@@ -380,14 +378,15 @@ private struct AddSourceSheet: View {
                     Button("Добавить") {
                         Task {
                             isSaving = true
-                            let res = await store.bridge.addWebOrSheetSource(
-                                subjectId: subjectId,
-                                title: title,
-                                type: sourceType,
-                                url: url
-                            )
-                            isSaving = false
-                            store.handleResult(res)
+                            defer { isSaving = false }
+                            let res = await store.runAction {
+                                try await store.bridge.addWebOrSheetSource(
+                                    subjectId: subjectId,
+                                    title: title,
+                                    type: sourceType,
+                                    url: url
+                                )
+                            }
                             if res.ok { dismiss() }
                         }
                     }
@@ -433,13 +432,14 @@ private struct AddTaskSheet: View {
                     Button("Добавить") {
                         Task {
                             let epoch: KotlinLong? = hasDueDate ? KotlinLong(value: OmniDateFormat.epochDayFromDate(dueDate)) : nil
-                            let res = await store.bridge.addChecklistItem(
-                                subjectId: subjectId,
-                                title: title,
-                                kind: kind,
-                                dueEpochDay: epoch
-                            )
-                            store.handleResult(res)
+                            let res = await store.runAction {
+                                try await store.bridge.addChecklistItem(
+                                    subjectId: subjectId,
+                                    title: title,
+                                    kind: kind,
+                                    dueEpochDay: epoch
+                                )
+                            }
                             if res.ok { dismiss() }
                         }
                     }

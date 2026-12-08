@@ -102,7 +102,7 @@ final class AppStore {
         if settings.authorizationStatus == .notDetermined {
             _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         }
-        await bridge.telegramConnectIfConfigured()
+        try? await bridge.telegramConnectIfConfigured()
         await checkUpdates(silent: true)
     }
 
@@ -121,24 +121,37 @@ final class AppStore {
         showToast(res.message, isError: !res.ok)
     }
 
+    @discardableResult
+    func runAction(_ operation: () async throws -> IosActionResult) async -> IosActionResult {
+        do {
+            let res = try await operation()
+            handleResult(res)
+            return res
+        } catch is CancellationError {
+            return IosActionResult(ok: false, message: "Операция отменена", payload: "")
+        } catch {
+            let err = IosActionResult(ok: false, message: error.localizedDescription, payload: "")
+            handleResult(err)
+            return err
+        }
+    }
+
     func refreshAllAndGeneratePlan() async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        let res = await bridge.refreshAllAndGeneratePlan()
-        handleResult(res)
+        await runAction { try await bridge.refreshAllAndGeneratePlan() }
     }
 
     func syncAllSources() async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        let res = await bridge.syncAllSources()
-        handleResult(res)
+        await runAction { try await bridge.syncAllSources() }
     }
 
     func checkUpdates(silent: Bool = false) async {
-        guard let info = await bridge.checkForAppUpdate() else {
+        guard let info = try? await bridge.checkForAppUpdate() else {
             if !silent {
                 showToast("Не удалось проверить обновления", isError: true)
             }

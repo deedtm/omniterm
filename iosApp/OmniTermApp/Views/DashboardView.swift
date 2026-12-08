@@ -96,8 +96,7 @@ struct DashboardView: View {
                     guard !isGeneratingPlan else { return }
                     isGeneratingPlan = true
                     defer { isGeneratingPlan = false }
-                    let res = await store.bridge.generateAiPlan(force: true)
-                    store.handleResult(res)
+                    await store.runAction { try await store.bridge.generateAiPlan(force: true) }
                 }
             } label: {
                 if isGeneratingPlan {
@@ -187,8 +186,7 @@ struct DashboardView: View {
                     HStack(spacing: 10) {
                         Button {
                             Task {
-                                let res = await store.bridge.toggleChecklistDone(itemId: item.id)
-                                store.handleResult(res)
+                                await store.runAction { try await store.bridge.toggleChecklistDone(itemId: item.id) }
                             }
                         } label: {
                             Image(systemName: item.status == .done ? "checkmark.circle.fill" : "circle")

@@ -132,11 +132,15 @@ struct SettingsView: View {
                 Section("Данные и обновления") {
                     Button {
                         Task {
-                            let res = await store.bridge.exportCalculationsReport(anonymize: anonymizeCloud)
-                            if res.ok {
-                                sharePayload = SharePayload(text: res.payload)
-                            } else {
-                                store.handleResult(res)
+                            do {
+                                let res = try await store.bridge.exportCalculationsReport(anonymize: anonymizeCloud)
+                                if res.ok {
+                                    sharePayload = SharePayload(text: res.payload)
+                                } else {
+                                    store.handleResult(res)
+                                }
+                            } catch {
+                                store.showToast("Ошибка экспорта: \(error.localizedDescription)", isError: true)
                             }
                         }
                     } label: {
@@ -145,11 +149,15 @@ struct SettingsView: View {
 
                     Button {
                         Task {
-                            let res = await store.bridge.exportBackupJson()
-                            if res.ok {
-                                sharePayload = SharePayload(text: res.payload)
-                            } else {
-                                store.handleResult(res)
+                            do {
+                                let res = try await store.bridge.exportBackupJson()
+                                if res.ok {
+                                    sharePayload = SharePayload(text: res.payload)
+                                } else {
+                                    store.handleResult(res)
+                                }
+                            } catch {
+                                store.showToast("Ошибка экспорта: \(error.localizedDescription)", isError: true)
                             }
                         }
                     } label: {
@@ -212,7 +220,7 @@ struct SettingsView: View {
     }
 
     private func loadProviderDetails(_ provider: ProviderType) async {
-        maskedKey = await store.bridge.getMaskedApiKey(provider: provider)
+        maskedKey = (try? await store.bridge.getMaskedApiKey(provider: provider)) ?? ""
         if let saved = store.llmConfig.selectedModelByProvider[provider], !saved.isEmpty {
             selectedModel = saved
         } else {
@@ -231,31 +239,30 @@ struct SettingsView: View {
             anonymizeCloudPrompts: anonymizeCloud,
             onboardingCompleted: true
         )
-        let res = await store.bridge.saveProfile(profile: updated)
-        store.handleResult(res)
+        await store.runAction { try await store.bridge.saveProfile(profile: updated) }
     }
 
     private func saveLlm() async {
-        let res = await store.bridge.saveLlmSettings(
-            provider: selectedProvider,
-            apiKey: apiKeyInput,
-            customBaseUrl: customBaseUrl,
-            selectedModel: selectedModel
-        )
+        await store.runAction {
+            try await store.bridge.saveLlmSettings(
+                provider: selectedProvider,
+                apiKey: apiKeyInput,
+                customBaseUrl: customBaseUrl,
+                selectedModel: selectedModel
+            )
+        }
         apiKeyInput = ""
         await loadProviderDetails(selectedProvider)
-        store.handleResult(res)
     }
 
     private func testAndLoadModels() async {
         if !apiKeyInput.isEmpty {
             await saveLlm()
         }
-        let res = await store.bridge.testLlmConnection(provider: selectedProvider)
-        if res.ok {
-            availableModels = await store.bridge.fetchProviderModels(provider: selectedProvider)
+        let res = await store.runAction { try await store.bridge.testLlmConnection(provider: selectedProvider) }
+        if res.ok, let fetched = try? await store.bridge.fetchProviderModels(provider: selectedProvider) {
+            availableModels = fetched
         }
-        store.handleResult(res)
     }
 
     private func refreshNotificationStatus() async {
@@ -311,8 +318,7 @@ struct TelegramSettingsView: View {
                     Button("Подключить TDLib") {
                         Task {
                             let id = Int32(apiIdText.trimmingCharacters(in: .whitespaces)) ?? 0
-                            let res = await store.bridge.telegramStart(apiId: id, apiHash: apiHash)
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramStart(apiId: id, apiHash: apiHash) }
                         }
                     }
                     .disabled(apiIdText.isEmpty || apiHash.isEmpty)
@@ -324,14 +330,12 @@ struct TelegramSettingsView: View {
                         .keyboardType(.phonePad)
                     Button("Отправить код") {
                         Task {
-                            let res = await store.bridge.telegramSubmitPhone(phone: phone)
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramSubmitPhone(phone: phone) }
                         }
                     }
                     Button("Войти по QR-ссылке") {
                         Task {
-                            let res = await store.bridge.telegramRequestQr()
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramRequestQr() }
                         }
                     }
                 }
@@ -355,8 +359,7 @@ struct TelegramSettingsView: View {
                         .textContentType(.oneTimeCode)
                     Button("Подтвердить код") {
                         Task {
-                            let res = await store.bridge.telegramSubmitCode(code: code)
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramSubmitCode(code: code) }
                         }
                     }
                 }
@@ -366,8 +369,7 @@ struct TelegramSettingsView: View {
                     SecureField("Пароль", text: $password)
                     Button("Войти") {
                         Task {
-                            let res = await store.bridge.telegramSubmitPassword(password: password)
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramSubmitPassword(password: password) }
                         }
                     }
                 }
@@ -384,14 +386,19 @@ struct TelegramSettingsView: View {
                     }
                     Button("Загрузить список папок") {
                         Task {
-                            folders = await store.bridge.telegramLoadFolders()
+                            if let loaded = try? await store.bridge.telegramLoadFolders() {
+                                folders = loaded
+                            } else {
+                                store.showToast("Не удалось загрузить папки Telegram", isError: true)
+                            }
                         }
                     }
                     ForEach(folders, id: \.id) { folder in
                         Button {
                             Task {
-                                let res = await store.bridge.telegramSelectFolder(folderId: folder.id, folderTitle: folder.title)
-                                store.handleResult(res)
+                                await store.runAction {
+                                    try await store.bridge.telegramSelectFolder(folderId: folder.id, folderTitle: folder.title)
+                                }
                             }
                         } label: {
                             HStack {
@@ -407,9 +414,8 @@ struct TelegramSettingsView: View {
                     Button {
                         Task {
                             isSyncing = true
-                            let res = await store.bridge.telegramSyncFolder()
-                            isSyncing = false
-                            store.handleResult(res)
+                            defer { isSyncing = false }
+                            await store.runAction { try await store.bridge.telegramSyncFolder() }
                         }
                     } label: {
                         HStack {
@@ -423,8 +429,7 @@ struct TelegramSettingsView: View {
                 Section {
                     Button("Отключить Telegram", role: .destructive) {
                         Task {
-                            let res = await store.bridge.telegramDisconnect()
-                            store.handleResult(res)
+                            await store.runAction { try await store.bridge.telegramDisconnect() }
                         }
                     }
                 }
@@ -484,7 +489,7 @@ struct DiagnosticsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Очистить", role: .destructive) {
-                    Task { await store.bridge.clearDiagnosticLogs() }
+                    Task { try? await store.bridge.clearDiagnosticLogs() }
                 }
             }
         }

@@ -121,6 +121,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-2.3.20
+
       - name: Resolve Version
         id: meta
         run: |
@@ -136,8 +142,8 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "ios_short_version=$IOS_SHORT_VER" >> "$GITHUB_OUTPUT"
 
-      - name: Build OmniTermShared XCFramework
-        run: ./gradlew :shared:assembleOmniTermSharedReleaseXCFramework --no-daemon
+      - name: Build OmniTermShared XCFramework (iosArm64)
+        run: ./gradlew :shared:assembleOmniTermSharedReleaseXCFramework -Pomniterm.iosDeviceOnly=true --build-cache --no-daemon
 
       - name: Install XcodeGen
         run: brew install xcodegen

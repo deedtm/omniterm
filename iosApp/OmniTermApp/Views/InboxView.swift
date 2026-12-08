@@ -290,12 +290,18 @@ struct InboxView: View {
     private func runParse() async {
         isParsing = true
         defer { isParsing = false }
-        let outcome = await store.bridge.parseInbox(rawText: rawText, attachments: attachments)
-        if outcome.ok, let result = outcome.result {
-            parseResult = result
-            selectedProposalIds = Set(result.proposals.filter { $0.selected }.map { $0.id })
-        } else {
-            store.showToast(outcome.errorMessage.isEmpty ? "Не удалось разобрать сообщение" : outcome.errorMessage, isError: true)
+        do {
+            let outcome = try await store.bridge.parseInbox(rawText: rawText, attachments: attachments)
+            if outcome.ok, let result = outcome.result {
+                parseResult = result
+                selectedProposalIds = Set(result.proposals.filter { $0.selected }.map { $0.id })
+            } else {
+                store.showToast(outcome.errorMessage.isEmpty ? "Не удалось разобрать сообщение" : outcome.errorMessage, isError: true)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            store.showToast("Ошибка разбора: \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -303,8 +309,7 @@ struct InboxView: View {
         isApplying = true
         defer { isApplying = false }
         let chosen = parsed.proposals.filter { selectedProposalIds.contains($0.id) }
-        let res = await store.bridge.applyInboxProposals(proposals: chosen)
-        store.handleResult(res)
+        let res = await store.runAction { try await store.bridge.applyInboxProposals(proposals: chosen) }
         if res.ok {
             rawText = ""
             attachments = []
