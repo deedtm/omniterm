@@ -1,4 +1,4 @@
-name: Android CI
+name: CI (Android & iOS)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [ main ]
 
 jobs:
-  build-and-test:
+  android-build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -22,17 +22,73 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit Tests
-        run: ./gradlew :core:test :domain:test testDebugUnitTest --no-daemon
+      - name: Run KMP & Android Unit Tests
+        run: ./gradlew :core:jvmTest :domain:jvmTest :data:testAndroidHostTest :app:testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
-        run: ./gradlew lintDebug --no-daemon
+        run: ./gradlew :app:lintDebug --no-daemon
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: omniterm-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+  ios-build-and-test:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run KMP iOS Simulator Tests
+        run: ./gradlew :core:iosSimulatorArm64Test :domain:iosSimulatorArm64Test --no-daemon
+
+      - name: Build OmniTermShared XCFramework
+        run: ./gradlew :shared:assembleOmniTermSharedReleaseXCFramework --no-daemon
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App (.app)
+        working-directory: iosApp
+        run: |
+          xcodebuild \
+            -project OmniTerm.xcodeproj \
+            -scheme OmniTerm \
+            -sdk iphoneos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            build
+
+      - name: Package Unsigned IPA
+        working-directory: iosApp
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/Release-iphoneos/OmniTerm.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../OmniTerm-ci-unsigned.ipa Payload)
+          unzip -l build/OmniTerm-ci-unsigned.ipa | head -n 40
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omniterm-ios-ipa
+          path: iosApp/build/OmniTerm-ci-unsigned.ipa

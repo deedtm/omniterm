@@ -1,6 +1,6 @@
 # OmniTerm
 
-Универсальный Android-планировщик семестра для студентов (Material 3 Expressive).
+Универсальный планировщик семестра для студентов на **Android** (Jetpack Compose Material 3 Expressive) и **iOS 17+** (нативный SwiftUI в стиле Apple HIG + iOS 26 Liquid Glass) на общем ядре **Kotlin Multiplatform (KMP)**.
 
 **Ключевая идея:** минимум ручной рутины и максимум точности. Ты просто обновляешь данные в один тап или делаешь «Вброс» (голосом, текстом, скриншотом, ссылкой или файлом `.ics`/`.html`/`.xlsx`/`.pdf`), а OmniTerm сам обновляет курсы, ведомости, Telegram-чаты и строит честный план на ближайшие дни.
 
@@ -18,27 +18,33 @@
 ## Архитектура
 
 ```text
-:app            → Koin DI, OmniTermApplication, MainActivity, ABI splits, ProGuard, Signing
-:presentation   → Jetpack Compose Material 3 Expressive (Dashboard, Subjects, SubjectDetail, Info, Settings)
-:design-system  → Material 3 тема, иконки предметов, выразительные карточки и графики
-:domain         → Pure Kotlin JVM: модели, промпт-билдеры, Telegram-фильтр, UseCases
-:data           → Room, Keystore AES-256-GCM, XLSX/CSV/HTML/PDFBox/TDLib, Ktor LLM, Foreground Service, WorkManager
-:core           → FuzzyNameMatcher, MojibakeRepairer, PromptAnonymizer, SemVerComparator, TokenEstimator, SHA-256
+:app            → Android: Koin DI, OmniTermApplication, MainActivity, ABI splits, ProGuard, Signing
+:presentation   → Android: Jetpack Compose Material 3 Expressive (Dashboard, Subjects, SubjectDetail, Info, Settings)
+:design-system  → Android: Material 3 тема, иконки предметов, выразительные карточки и графики
+:shared         → KMP iOS-фасад: OmniTermShared.xcframework + Touchlab SKIE (async/await, AsyncSequence)
+iosApp/         → iOS 17+: нативный SwiftUI (Apple HIG + iOS 26 Liquid Glass, SFSpeechRecognizer, XcodeGen)
+:domain         → KMP commonMain: модели, промпт-билдеры, Telegram-фильтр, UseCases
+:data           → KMP (Android + iOS): Room KMP, DataStore, Keystore/Keychain, Ktor (OkHttp/Darwin), Ksoup, XLSX/CSV/PDF/TDLib
+:core           → KMP commonMain: FuzzyNameMatcher, MojibakeRepairer, PromptAnonymizer, SemVerComparator, TokenEstimator, SHA-256
 ```
 
 ## Локальная сборка и тесты
 
 ```bash
-./gradlew :core:test :domain:test testDebugUnitTest
-./gradlew lintDebug
-./gradlew assembleDebug
+./gradlew :core:jvmTest :domain:jvmTest :data:testAndroidHostTest :app:testDebugUnitTest
+./gradlew :app:lintDebug
+./gradlew :app:assembleDebug
 ```
 
-Сборка автоматически разделяется на отдельные APK по архитектурам (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`).
+Сборка Android автоматически разделяется на отдельные APK по архитектурам (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`).
+
+## Сборка iOS (`.ipa`)
+
+iOS-приложение собирается автоматически в GitHub Actions на раннере `macos-15` (`:shared:assembleOmniTermSharedReleaseXCFramework` → `xcodegen generate` → `xcodebuild`). В релизах публикуется `OmniTerm-<version>-ios-unsigned.ipa`, который можно установить на iPhone через **AltStore**, **SideStore**, **Sideloadly** или **TrollStore**.
 
 ## Авторелизы в GitHub Actions
 
-Workflow `.github/workflows/release.yml` при пуше тега `v*.*.*` собирает per-ABI релизные APK (`OmniTerm-<version>-<abi>.apk`) и `.aab` и публикует их в **GitHub Releases**.
+Workflow `.github/workflows/release.yml` при пуше тега `v*` параллельно собирает Android per-ABI APK (`OmniTerm-<version>-<abi>.apk`), `.aab` и iOS `OmniTerm-<version>-ios-unsigned.ipa` и публикует их вместе в **GitHub Releases**.
 
 Для постоянной подписи релизов (чтобы обновления ставились поверх без переустановки) используются 4 секрета репозитория в **Settings → Secrets and variables → Actions**:
 - `KEYSTORE_BASE64`

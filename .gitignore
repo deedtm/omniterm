@@ -1,5 +1,6 @@
 # Gradle & Android Studio
 .gradle/
+.kotlin/
 build/
 */build/
 */*/build/
@@ -15,8 +16,17 @@ output.json
 *.keystore
 *.p12
 *.pem
+*.mobileprovision
 .env
 secrets.properties
+
+# iOS & Xcode
+iosApp/*.xcodeproj/
+iosApp/*.xcworkspace/
+iosApp/build/
+iosApp/DerivedData/
+*.ipa
+*.xcarchive
 
 # OS & Logs
 .DS_Store

@@ -264,7 +264,7 @@ fun BatchExamDatesDialog(
                             items(parsedLines) { entry ->
                                 val ok = entry.subjectId != null && entry.date != null
                                 val lineText = if (ok) {
-                                    "${entry.subjectName} → ${formatEpochDayRu(entry.date!!.toEpochDay())}"
+                                    "${entry.subjectName} → ${formatEpochDayRu(entry.epochDay!!)}"
                                 } else if (entry.date == null) {
                                     "Не распознана дата: ${entry.rawLine}"
                                 } else {
@@ -296,9 +296,9 @@ fun BatchExamDatesDialog(
                         buildMap {
                             parsedLines.forEach { entry ->
                                 val sid = entry.subjectId
-                                val date = entry.date
-                                if (sid != null && date != null) {
-                                    put(sid, date.toEpochDay())
+                                val epochDay = entry.epochDay
+                                if (sid != null && epochDay != null) {
+                                    put(sid, epochDay)
                                 }
                             }
                         }
