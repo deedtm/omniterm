@@ -1,0 +1,2409 @@
+package io.github.deedtm.omniterm.data.repository
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import io.github.deedtm.omniterm.core.coroutines.DispatcherProvider
+import io.github.deedtm.omniterm.core.hash.ContentHasher
+import io.github.deedtm.omniterm.core.result.AppError
+import io.github.deedtm.omniterm.core.result.AppResult
+import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
+import io.github.deedtm.omniterm.core.text.TokenEstimator
+import io.github.deedtm.omniterm.core.text.VolatileCellFilter
+import io.github.deedtm.omniterm.data.ai.AiJobManager
+import io.github.deedtm.omniterm.data.ai.JsonExtractor
+import io.github.deedtm.omniterm.data.ai.LlmRouter
+import io.github.deedtm.omniterm.data.diagnostics.DiagnosticLogger
+import io.github.deedtm.omniterm.data.local.db.ChecklistDao
+import io.github.deedtm.omniterm.data.local.db.ChecklistItemEntity
+import io.github.deedtm.omniterm.data.local.db.DataSourceDao
+import io.github.deedtm.omniterm.data.local.db.GradeSnapshotDao
+import io.github.deedtm.omniterm.data.local.db.MaterialDigestDao
+import io.github.deedtm.omniterm.data.local.db.MetricHistoryDao
+import io.github.deedtm.omniterm.data.local.db.MetricHistoryEntity
+import io.github.deedtm.omniterm.data.local.db.SubjectDao
+import io.github.deedtm.omniterm.data.local.db.SubjectMetricDao
+import io.github.deedtm.omniterm.data.local.db.TokenUsageDao
+import io.github.deedtm.omniterm.data.local.db.dataJson
+import io.github.deedtm.omniterm.data.local.db.toDomain
+import io.github.deedtm.omniterm.data.local.db.toEntity
+import io.github.deedtm.omniterm.data.local.security.PreferencesStore
+import io.github.deedtm.omniterm.data.parser.document.PdfDocumentParser
+import io.github.deedtm.omniterm.data.parser.document.TextAndDocxParser
+import io.github.deedtm.omniterm.data.parser.sheets.CanonicalSheetApplier
+import io.github.deedtm.omniterm.data.parser.sheets.GoogleSheetsUrlResolver
+import io.github.deedtm.omniterm.data.parser.sheets.HeuristicSheetSchemaDetector
+import io.github.deedtm.omniterm.data.parser.sheets.PureKotlinXlsxParser
+import io.github.deedtm.omniterm.data.parser.sheets.Rfc4180CsvParser
+import io.github.deedtm.omniterm.data.parser.sheets.ScheduleSubjectImporter
+import io.github.deedtm.omniterm.data.parser.sheets.SheetCatalogBuilder
+import io.github.deedtm.omniterm.data.parser.sheets.SheetEventsExtractor
+import io.github.deedtm.omniterm.data.parser.web.WebAndGitParser
+import io.github.deedtm.omniterm.domain.engine.CanonicalSchemaPromptBuilder
+import io.github.deedtm.omniterm.domain.engine.CourseBlueprintPromptBuilder
+import io.github.deedtm.omniterm.domain.engine.InboxPromptBuilder
+import io.github.deedtm.omniterm.data.ai.LlmProvider
+import io.github.deedtm.omniterm.domain.model.AiJobKind
+import io.github.deedtm.omniterm.domain.model.AssessmentFormat
+import io.github.deedtm.omniterm.domain.model.BatchBlueprintCompileReport
+import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
+import io.github.deedtm.omniterm.domain.model.CanonicalMaterialIndex
+import io.github.deedtm.omniterm.domain.model.CourseBlueprint
+import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.ExtractedSheetEvent
+import io.github.deedtm.omniterm.domain.model.ImportedScheduleSubject
+import io.github.deedtm.omniterm.domain.model.InboxActionType
+import io.github.deedtm.omniterm.domain.model.InboxParseResult
+import io.github.deedtm.omniterm.domain.model.InboxProposal
+import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
+import io.github.deedtm.omniterm.domain.model.ProviderType
+import io.github.deedtm.omniterm.domain.model.SheetKind
+import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
+import io.github.deedtm.omniterm.domain.model.SheetSourceCatalog
+import io.github.deedtm.omniterm.domain.model.SourceType
+import io.github.deedtm.omniterm.domain.model.StudentProfile
+import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectFact
+import io.github.deedtm.omniterm.domain.model.SubjectFactKind
+import io.github.deedtm.omniterm.domain.model.SubjectMetric
+import io.github.deedtm.omniterm.domain.model.SyncStatus
+import io.github.deedtm.omniterm.domain.model.TaskRetakePolicy
+import io.github.deedtm.omniterm.domain.model.TokenUsageRecord
+import io.github.deedtm.omniterm.domain.model.TotalScoreMode
+import io.github.deedtm.omniterm.domain.repository.SourceRepository
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+class SourceRepositoryImpl(
+    private val context: Context,
+    private val dispatchers: DispatcherProvider,
+    private val httpClient: HttpClient,
+    private val subjectDao: SubjectDao,
+    private val dataSourceDao: DataSourceDao,
+    private val gradeSnapshotDao: GradeSnapshotDao,
+    private val materialDigestDao: MaterialDigestDao,
+    private val checklistDao: ChecklistDao,
+    private val metricDao: SubjectMetricDao,
+    private val metricHistoryDao: MetricHistoryDao,
+    private val tokenUsageDao: TokenUsageDao,
+    private val studyInfoNoteDao: io.github.deedtm.omniterm.data.local.db.StudyInfoNoteDao,
+    private val preferencesStore: PreferencesStore,
+    private val pdfDocumentParser: PdfDocumentParser,
+    private val textAndDocxParser: TextAndDocxParser,
+    private val webAndGitParser: WebAndGitParser,
+    private val llmRouter: LlmRouter,
+    private val logger: DiagnosticLogger,
+    private val aiJobManager: AiJobManager,
+) : SourceRepository {
+
+    private data class FetchedSheet(
+        val rows: List<List<String>>,
+        val cellColors: List<List<String?>>,
+        val availableTabs: List<String>,
+        val selectedTab: String?,
+        val contentHash: String,
+        val secondaryTabs: Map<String, Pair<List<List<String>>, List<List<String?>>>> = emptyMap(),
+        val sampleFormulasByCol: Map<Int, String> = emptyMap(),
+    )
+
+    override fun observeSources(subjectId: String): Flow<List<DataSource>> =
+        dataSourceDao.observeBySubject(subjectId).map { list -> list.map { it.toDomain() } }
+
+    override fun observeAllSources(): Flow<List<DataSource>> =
+        dataSourceDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getSource(sourceId: String): DataSource? =
+        dataSourceDao.getById(sourceId)?.toDomain()
+
+    override suspend fun upsertSource(source: DataSource) {
+        dataSourceDao.upsert(source.toEntity())
+    }
+
+    override suspend fun deleteSource(sourceId: String) {
+        dataSourceDao.deleteById(sourceId)
+    }
+
+    override fun observeGradeSummaries(subjectId: String): Flow<List<CanonicalGradeSummary>> =
+        gradeSnapshotDao.observeBySubject(subjectId).map { list -> list.mapNotNull { it.toDomain() } }
+
+    override fun observeAllGradeSummaries(): Flow<List<CanonicalGradeSummary>> =
+        gradeSnapshotDao.observeAll().map { list -> list.mapNotNull { it.toDomain() } }
+
+    override fun observeMaterialIndices(subjectId: String): Flow<List<CanonicalMaterialIndex>> =
+        materialDigestDao.observeBySubject(subjectId).map { list -> list.mapNotNull { it.toDomain() } }
+
+    override fun observeAllMaterialIndices(): Flow<List<CanonicalMaterialIndex>> =
+        materialDigestDao.observeAll().map { list -> list.mapNotNull { it.toDomain() } }
+
+    override suspend fun syncSource(sourceId: String, allowLlmNormalization: Boolean): AppResult<DataSource> =
+        withContext(dispatchers.io) {
+            val entity = dataSourceDao.getById(sourceId)
+                ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
+            val source = entity.toDomain()
+            dataSourceDao.upsert(source.copy(syncStatus = SyncStatus.SYNCING, lastError = null).toEntity())
+
+            val profile = preferencesStore.observeProfile().first()
+            val now = System.currentTimeMillis()
+
+            try {
+                val updated = when (source.type) {
+                    SourceType.GOOGLE_SHEET_GRADES,
+                    SourceType.GOOGLE_SHEET_SYLLABUS,
+                    -> syncGoogleSheet(source, profile, now)
+                    SourceType.LOCAL_PDF -> syncLocalPdf(source, now)
+                    SourceType.LOCAL_DOCUMENT -> syncLocalTextDoc(source, now)
+                    SourceType.WEB_PAGE,
+                    SourceType.GIT_REPO,
+                    -> syncWebOrGit(source, now)
+                    SourceType.PASTED_NOTE -> syncPastedNote(source, now)
+                }
+
+                dataSourceDao.upsert(updated.toEntity())
+                checklistDao.deleteUndatedAutoImportedBySubject(source.subjectId)
+                if (allowLlmNormalization && updated.type != SourceType.GOOGLE_SHEET_GRADES) {
+                    val semanticChanged = updated.contentHash != source.contentHash
+                    if (semanticChanged || materialDigestDao.getBySourceId(updated.id)?.toDomain()?.normalizedBy == "DETERMINISTIC") {
+                        normalizeMaterialWithAi(updated.id)
+                    }
+                }
+                AppResult.Success(updated)
+            } catch (ex: Exception) {
+                val errMsg = ex.message ?: "Ошибка синхронизации"
+                logger.error("Sync", "Ошибка источника «${source.title}»: $errMsg", ex.stackTraceToString().take(800))
+                val failed = source.copy(syncStatus = SyncStatus.ERROR, lastError = errMsg)
+                dataSourceDao.upsert(failed.toEntity())
+                AppResult.Failure(AppError.Network(errMsg))
+            }
+        }
+
+    override suspend fun inferSheetSchemaWithAi(
+        sourceId: String,
+        overrideProvider: ProviderType?,
+        overrideModelId: String?,
+    ): AppResult<SheetSchemaMapping> =
+        withContext(dispatchers.io) {
+            val source = dataSourceDao.getById(sourceId)?.toDomain()
+                ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
+            when (val res = compileSubjectBlueprintWithAi(source.subjectId, "", overrideProvider, overrideModelId)) {
+                is AppResult.Failure -> res
+                is AppResult.Success -> {
+                    val updatedSource = dataSourceDao.getById(sourceId)?.toDomain()
+                    val mapping = updatedSource?.schemaMappingJson?.let {
+                        runCatching { dataJson.decodeFromString<SheetSchemaMapping>(it) }.getOrNull()
+                    } ?: SheetSchemaMapping()
+                    AppResult.Success(mapping)
+                }
+            }
+        }
+
+    override suspend fun applyManualSheetMapping(
+        sourceId: String,
+        mapping: SheetSchemaMapping,
+    ): AppResult<CanonicalGradeSummary?> = withContext(dispatchers.io) {
+        val source = dataSourceDao.getById(sourceId)?.toDomain()
+            ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
+        val profile = preferencesStore.observeProfile().first()
+        val fetched = runCatching {
+            fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+        }.getOrElse {
+            return@withContext AppResult.Failure(AppError.Network(it.message ?: "Ошибка загрузки таблицы"))
+        }
+        val manual = mapping.copy(generatedBy = "MANUAL")
+        val summary = applyMappingAndPersist(source, fetched, manual, profile, System.currentTimeMillis())
+        AppResult.Success(summary)
+    }
+
+    override suspend fun compileSubjectBlueprintWithAi(
+        subjectId: String,
+        userInstruction: String,
+        overrideProvider: ProviderType?,
+        overrideModelId: String?,
+    ): AppResult<CourseBlueprint> = withContext(dispatchers.io) {
+        val subject = subjectDao.getById(subjectId)?.toDomain()
+            ?: return@withContext AppResult.Failure(AppError.Storage("Предмет не найден"))
+        val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
+        val config = preferencesStore.observeLlmConfig().first()
+        val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+            ?: config.selectedModelByProvider[providerType]?.takeIf { it.isNotBlank() }
+            ?: providerType.defaultModels.firstOrNull().orEmpty()
+
+        aiJobManager.runExclusive(
+            kind = AiJobKind.COURSE_BLUEPRINT_COMPILE,
+            label = "Настройка: ${subject.name}",
+            provider = providerType,
+            modelId = modelId,
+            summarizeSuccess = { bp ->
+                "Готово: ${bp.assessmentFormat.labelRu} · ${bp.widgets.count { it.visible }} видж."
+            },
+        ) {
+            compileSingleSubjectInternal(
+                subject = subject,
+                userInstruction = userInstruction,
+                providerType = providerType,
+                llm = llm,
+                modelId = modelId,
+            )
+        }
+    }
+
+    override suspend fun compileAllSubjectsWithAi(
+        overrideProvider: ProviderType?,
+        overrideModelId: String?,
+    ): AppResult<BatchBlueprintCompileReport> = withContext(dispatchers.io) {
+        val allSubjects = subjectDao.getActiveSubjects().map { it.toDomain() }
+        if (allSubjects.isEmpty()) {
+            return@withContext AppResult.Failure(AppError.Parse("Сначала добавьте хотя бы один предмет"))
+        }
+        val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
+        val config = preferencesStore.observeLlmConfig().first()
+        val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+            ?: config.selectedModelByProvider[providerType]?.takeIf { it.isNotBlank() }
+            ?: providerType.defaultModels.firstOrNull().orEmpty()
+
+        aiJobManager.runExclusive(
+            kind = AiJobKind.COURSE_BLUEPRINT_COMPILE,
+            label = "Настройка всех предметов",
+            provider = providerType,
+            modelId = modelId,
+            estimatedDurationMs = (allSubjects.size.coerceAtLeast(1) * if (providerType.isLocal) 25_000L else 10_000L),
+            summarizeSuccess = { rep -> "Готово: ${rep.succeeded} из ${rep.totalEligible}" },
+        ) {
+            val eligible = mutableListOf<Subject>()
+            var skipped = 0
+            allSubjects.forEach { subj ->
+                val sources = dataSourceDao.observeBySubject(subj.id).first()
+                if (sources.isEmpty() && subj.rules.freeformNotes.isBlank()) {
+                    skipped++
+                } else {
+                    eligible.add(subj)
+                }
+            }
+            if (eligible.isEmpty()) {
+                return@runExclusive AppResult.Success(
+                    BatchBlueprintCompileReport(
+                        totalEligible = 0,
+                        succeeded = 0,
+                        failed = 0,
+                        skipped = skipped,
+                        details = listOf("Нет предметов с источниками или заметками"),
+                    ),
+                )
+            }
+
+            var succeeded = 0
+            var failed = 0
+            val details = mutableListOf<String>()
+            eligible.forEachIndexed { idx, subj ->
+                currentCoroutineContext().ensureActive()
+                aiJobManager.updateActiveProgress(
+                    label = "Настройка (${idx + 1}/${eligible.size}): ${subj.name}",
+                    detail = if (providerType.isLocal) "Локально на устройстве" else providerType.displayName,
+                )
+                when (val res = compileSingleSubjectInternal(subj, "", providerType, llm, modelId)) {
+                    is AppResult.Success -> {
+                        succeeded++
+                        details.add("${subj.name}: ${res.value.assessmentFormat.labelRu}")
+                    }
+                    is AppResult.Failure -> {
+                        failed++
+                        details.add("${subj.name}: ${res.error.message}")
+                        logger.error("BlueprintBatch", "Ошибка настройки «${subj.name}»: ${res.error.message}")
+                    }
+                }
+            }
+            AppResult.Success(
+                BatchBlueprintCompileReport(
+                    totalEligible = eligible.size,
+                    succeeded = succeeded,
+                    failed = failed,
+                    skipped = skipped,
+                    details = details,
+                ),
+            )
+        }
+    }
+
+    override suspend fun parseInboxWithAi(
+        rawText: String,
+        overrideProvider: ProviderType?,
+        overrideModelId: String?,
+        attachments: List<io.github.deedtm.omniterm.domain.model.InboxAttachment>,
+    ): AppResult<InboxParseResult> = withContext(dispatchers.io) {
+        val cleanedText = rawText.trim()
+        if (cleanedText.isBlank() && attachments.isEmpty()) {
+            return@withContext AppResult.Failure(AppError.Parse("Введите текст, ссылку или прикрепите фото/файл"))
+        }
+        val subjects = subjectDao.getActiveSubjects().map { it.toDomain() }
+
+        val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
+        val config = preferencesStore.observeLlmConfig().first()
+        val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+            ?: config.selectedModelByProvider[providerType]?.takeIf { it.isNotBlank() }
+            ?: providerType.defaultModels.firstOrNull().orEmpty()
+
+        aiJobManager.runExclusive(
+            kind = AiJobKind.INBOX_PARSE,
+            label = if (attachments.isNotEmpty()) "Разбор файлов и вброса" else "Разбор вброса",
+            provider = providerType,
+            modelId = modelId,
+            estimatedDurationMs = if (providerType.isLocal) 15_000L else 6_000L,
+            summarizeSuccess = { res -> "Распознано: ${res.proposals.size}" },
+        ) {
+            val profile = preferencesStore.observeProfile().first()
+            val allMetrics = metricDao.observeAll().first().map { it.toDomain() }
+            val metricsBySubject = allMetrics.groupBy { it.subjectId }
+            val now = System.currentTimeMillis()
+            val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+
+            // Process multimodal attachments (images -> JPEG base64; audio -> base64; .ics/.xlsx/.csv/.pdf/.docx/.txt -> text/sheet extracts)
+            val imageBase64List = mutableListOf<String>()
+            val audioInputs = mutableListOf<io.github.deedtm.omniterm.data.ai.LlmAudioInput>()
+            val attachmentTextBlocks = mutableListOf<String>()
+            val localSheetExtracts = mutableListOf<OneOffSheetExtract>()
+
+            for (att in attachments.take(4)) {
+                val uri = runCatching { Uri.parse(att.uriString) }.getOrNull() ?: continue
+                val lowName = att.displayName.lowercase()
+                val lowMime = att.mimeType.lowercase()
+                when {
+                    att.isImage -> {
+                        val b64 = encodeImageAttachmentToBase64Jpeg(uri)
+                        if (b64 != null) {
+                            imageBase64List.add(b64)
+                            attachmentTextBlocks.add("[Приложено изображение: ${att.displayName}]")
+                        } else {
+                            logger.warn("InboxAttach", "Не удалось прочитать изображение ${att.displayName}")
+                        }
+                    }
+                    att.isAudio -> {
+                        val clip = encodeAudioAttachment(uri, att.displayName, att.mimeType)
+                        if (clip != null) {
+                            audioInputs.add(clip)
+                            attachmentTextBlocks.add("[Приложено голосовое сообщение: ${att.displayName}]")
+                        } else {
+                            logger.warn("InboxAttach", "Не удалось прочитать аудио ${att.displayName}")
+                        }
+                    }
+                    lowName.endsWith(".ics") || lowMime.contains("calendar") -> {
+                        val rawIcs = runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        }.getOrNull().orEmpty()
+                        val compact = io.github.deedtm.omniterm.domain.engine.IcsScheduleParser.toCompactScheduleText(rawIcs)
+                        if (compact.isNotBlank()) {
+                            attachmentTextBlocks.add("=== Файл расписания: ${att.displayName} ===\n$compact")
+                        }
+                    }
+                    lowName.endsWith(".xlsx") || lowMime.contains("spreadsheetml") -> {
+                        runCatching {
+                            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+                            val wb = PureKotlinXlsxParser.parse(bytes, preferredTabName = null)
+                            val extract = summarizeLocalSheetRows(
+                                title = att.displayName,
+                                tabName = wb.selectedTab.ifBlank { att.displayName },
+                                rows = wb.rows,
+                                cellColors = wb.cellColors,
+                                profile = profile,
+                                now = now,
+                            )
+                            localSheetExtracts.add(extract.first)
+                            if (extract.second.isNotBlank()) {
+                                attachmentTextBlocks.add("=== Таблица: ${att.displayName} ===\n${extract.second}")
+                            }
+                        }.onFailure { logger.warn("InboxAttach", "Ошибка XLSX ${att.displayName}: ${it.message}") }
+                    }
+                    lowName.endsWith(".csv") || lowMime.contains("csv") -> {
+                        runCatching {
+                            val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return@runCatching
+                            val rows = Rfc4180CsvParser.parse(txt)
+                            val extract = summarizeLocalSheetRows(
+                                title = att.displayName,
+                                tabName = att.displayName,
+                                rows = rows,
+                                cellColors = emptyList(),
+                                profile = profile,
+                                now = now,
+                            )
+                            localSheetExtracts.add(extract.first)
+                            if (extract.second.isNotBlank()) {
+                                attachmentTextBlocks.add("=== Таблица CSV: ${att.displayName} ===\n${extract.second}")
+                            }
+                        }.onFailure { logger.warn("InboxAttach", "Ошибка CSV ${att.displayName}: ${it.message}") }
+                    }
+                    lowName.endsWith(".html") || lowName.endsWith(".htm") || lowMime.contains("html") -> {
+                        runCatching {
+                            val rawHtml = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                ?: return@runCatching
+                            val compact = io.github.deedtm.omniterm.data.parser.web.HtmlScheduleImporter
+                                .toCompactScheduleText(rawHtml, maxChars = 5_500)
+                            if (compact.isNotBlank()) {
+                                attachmentTextBlocks.add("=== HTML-файл: ${att.displayName} ===\n$compact")
+                            }
+                        }.onFailure { logger.warn("InboxAttach", "Ошибка HTML ${att.displayName}: ${it.message}") }
+                    }
+                    lowName.endsWith(".pdf") || lowMime.contains("pdf") -> {
+                        runCatching {
+                            val parsed = pdfDocumentParser.parse(
+                                sourceId = "inbox_pdf",
+                                sourceTitle = att.displayName,
+                                uriString = att.uriString,
+                            )
+                            val txt = parsed.extracted.compactText.trim().take(4_000)
+                            if (txt.isNotBlank()) {
+                                attachmentTextBlocks.add("=== PDF: ${att.displayName} ===\n$txt")
+                            }
+                        }.onFailure { logger.warn("InboxAttach", "Ошибка PDF ${att.displayName}: ${it.message}") }
+                    }
+                    else -> {
+                        runCatching {
+                            val parsed = textAndDocxParser.parseUri(
+                                sourceId = "inbox_doc",
+                                sourceTitle = att.displayName,
+                                uriString = att.uriString,
+                            )
+                            val txt = parsed.extracted.compactText.trim().take(4_000)
+                            if (txt.isNotBlank()) {
+                                attachmentTextBlocks.add("=== Файл: ${att.displayName} ===\n$txt")
+                            }
+                        }.onFailure { logger.warn("InboxAttach", "Ошибка файла ${att.displayName}: ${it.message}") }
+                    }
+                }
+            }
+
+            // Deterministically fetch any one-off Google Sheet URLs pasted from Telegram/chat (0 LLM tokens!)
+            val sheetUrls = googleSheetUrlRegex.findAll(cleanedText).map { it.value.trimEnd('.', ',', ';', ')', ']') }.distinct().take(3).toList()
+            val remoteSheets = sheetUrls.mapNotNull { url ->
+                runCatching {
+                    val fetched = fetchGoogleSheet(url, selectedTab = null, userGroupCode = profile.groupCode)
+                    val mapping = HeuristicSheetSchemaDetector.detect(fetched.rows, profile.fullName, profile.groupCode)
+                    val summary = CanonicalSheetApplier.apply(
+                        sourceId = "oneoff_${ContentHasher.sha256(url).take(8)}",
+                        sourceTitle = fetched.selectedTab ?: "Таблица",
+                        rows = fetched.rows,
+                        mapping = mapping,
+                        userFullName = profile.fullName,
+                        userGroupCode = profile.groupCode,
+                        previousScore = null,
+                        nowEpochMs = now,
+                        cellColors = fetched.cellColors,
+                        secondaryTabs = fetched.secondaryTabs,
+                    )
+                    val scoreStr = summary.studentScore?.let {
+                        val maxPart = summary.maxScore?.let { m -> "/${formatCompactNumber(m)}" } ?: ""
+                        "${formatCompactNumber(it)}$maxPart"
+                    }.orEmpty()
+                    val medStr = summary.groupMedian?.let { formatCompactNumber(it) }.orEmpty()
+                    val pctStr = summary.studentPercentile?.let { "${(it * 100f).toInt()}%" }.orEmpty()
+                    val compact = buildList {
+                        if (scoreStr.isNotEmpty()) add("балл=$scoreStr")
+                        if (summary.gradeLabel.isNotBlank()) add("оценка=${summary.gradeLabel}")
+                        if (summary.admissionStatus.isNotBlank()) add("статус=${summary.admissionStatus}")
+                        if (medStr.isNotEmpty()) add("мед=$medStr")
+                        if (pctStr.isNotEmpty()) add("перц=$pctStr")
+                        if (isEmpty() && summary.syllabusRowsSummary.isNotEmpty()) {
+                            add(summary.syllabusRowsSummary.take(3).joinToString("; "))
+                        }
+                    }.joinToString(", ").ifBlank { "данные строки не распознаны" }
+
+                    OneOffSheetExtract(
+                        url = url,
+                        tabName = fetched.selectedTab ?: "Лист 1",
+                        studentFound = summary.matchedStudentDisplay.isNotBlank(),
+                        scoreText = scoreStr,
+                        gradeLabel = summary.gradeLabel,
+                        groupMedianText = medStr,
+                        percentileText = pctStr,
+                        compactSummary = compact,
+                    )
+                }.getOrElse { ex ->
+                    logger.warn("InboxSheet", "Не удалось прочитать разовую таблицу: ${ex.message}")
+                    null
+                }
+            }
+            val oneOffSheets = localSheetExtracts + remoteSheets
+
+            // Also pre-fetch non-Sheet web/HTML URLs pasted in «Вброс» (e.g. university HTML schedule pages or syllabus links)
+            val generalUrls = Regex("""https?://[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
+                .findAll(cleanedText)
+                .map { it.value.trimEnd('.', ',', ';', ')', ']') }
+                .filterNot { u ->
+                    u.contains("docs.google.com/spreadsheets", ignoreCase = true) ||
+                        u.contains("t.me/", ignoreCase = true) ||
+                        u.contains("telegram.me/", ignoreCase = true)
+                }
+                .distinct()
+                .take(2)
+                .toList()
+            for (webUrl in generalUrls) {
+                runCatching {
+                    val rawHtml = httpClient.get(webUrl).bodyAsText()
+                    val scheduleSubjects = io.github.deedtm.omniterm.data.parser.web.HtmlScheduleImporter
+                        .extractSubjectsFromHtml(rawHtml, profile.groupCode)
+                    val compact = io.github.deedtm.omniterm.data.parser.web.HtmlScheduleImporter
+                        .toCompactScheduleText(rawHtml, maxChars = 4_500)
+                    val block = buildString {
+                        appendLine("=== Веб-страница ($webUrl) ===")
+                        if (scheduleSubjects.isNotEmpty()) {
+                            appendLine("Найдены предметы из HTML-расписания:")
+                            scheduleSubjects.take(25).forEach { s ->
+                                val days = s.classDaysOfWeek.joinToString(",")
+                                appendLine("- ${s.name} (~${formatCompactNumber(s.weeklyClassHours.toDouble())} ч/нед, дни: [$days])")
+                            }
+                        }
+                        if (compact.isNotBlank()) {
+                            appendLine(compact)
+                        }
+                    }.trim()
+                    if (block.isNotBlank()) {
+                        attachmentTextBlocks.add(block)
+                    }
+                }.onFailure { ex ->
+                    logger.warn("InboxWeb", "Не удалось загрузить страницу $webUrl: ${ex.message}")
+                }
+            }
+
+            val combinedInputText = buildString {
+                if (cleanedText.isNotBlank()) appendLine(cleanedText)
+                if (attachmentTextBlocks.isNotEmpty()) {
+                    if (isNotEmpty()) appendLine()
+                    append(attachmentTextBlocks.joinToString("\n\n"))
+                }
+                if (isBlank() && (imageBase64List.isNotEmpty() || audioInputs.isNotEmpty())) {
+                    append("Разбери приложенные фото или голосовое сообщение (оценки, расписание, устные обновления) и разложи по предметам и «Инфо».")
+                }
+            }.trim()
+
+            val anonymizeCloud = profile.anonymizeCloudPrompts && !providerType.isLocal
+            val (sysPrompt, usrPrompt) = InboxPromptBuilder.build(
+                profile = profile,
+                subjects = subjects,
+                metricsBySubjectId = metricsBySubject,
+                rawText = combinedInputText,
+                oneOffSheets = oneOffSheets,
+                todayIsoDate = today.toString(),
+                anonymize = anonymizeCloud,
+            )
+
+            val maxTokens = if (providerType.isLocal) 600 else 2200
+            val response = when (
+                val res = llm.completeJson(
+                    systemPrompt = sysPrompt,
+                    userPrompt = usrPrompt,
+                    modelId = modelId,
+                    maxOutputTokens = maxTokens,
+                    imagesBase64Jpeg = imageBase64List,
+                    audioInputs = audioInputs,
+                )
+            ) {
+                is AppResult.Failure -> return@runExclusive res
+                is AppResult.Success -> res.value
+            }
+
+            val usedModel = response.modelUsed.ifBlank { modelId }
+            tokenUsageDao.insert(
+                TokenUsageRecord(
+                    id = UUID.randomUUID().toString(),
+                    timestampEpochMs = now,
+                    providerId = providerType.name,
+                    modelId = usedModel,
+                    operation = "INBOX_PARSE",
+                    promptTokens = response.promptTokens,
+                    cachedPromptTokens = response.cachedPromptTokens,
+                    completionTokens = response.completionTokens,
+                    estimatedCostUsd = TokenEstimator.estimateCostUsd(
+                        modelId = usedModel,
+                        promptTokens = response.promptTokens,
+                        cachedPromptTokens = response.cachedPromptTokens,
+                        completionTokens = response.completionTokens,
+                    ),
+                ).toEntity(),
+            )
+
+            val (parsed, parseErr) = JsonExtractor.parseInboxProposalsWithError(
+                rawContent = response.content,
+                subjects = subjects,
+                metricsBySubjectId = metricsBySubject,
+                oneOffSheets = oneOffSheets,
+            )
+            if (parsed == null) {
+                logger.error("InboxParse", "Ошибка разбора JSON вброса: ${parseErr ?: "пусто"}", response.content.take(1200))
+                return@runExclusive AppResult.Failure(AppError.Parse("Не удалось разобрать ответ ИИ (подробности в журнале)"))
+            }
+            AppResult.Success(parsed)
+        }
+    }
+
+    override suspend fun applyInboxProposals(proposals: List<InboxProposal>): AppResult<Int> = withContext(dispatchers.io) {
+        val selected = proposals.filter { it.selected }
+        if (selected.isEmpty()) return@withContext AppResult.Success(0)
+        val now = System.currentTimeMillis()
+        var applied = 0
+
+        val existingInfoNotes = studyInfoNoteDao.getAllOnce().toMutableList()
+        val existingSubjects = subjectDao.getActiveSubjects().map { it.toDomain() }.toMutableList()
+        val palette = listOf(0xFF4F46E5L, 0xFF0EA5E9L, 0xFF10B981L, 0xFFF59E0BL, 0xFFEF4444L, 0xFF8B5CF6L, 0xFFEC4899L)
+
+        // Execute CREATE_SUBJECT first, then settings/sources, then deadlines/metrics/facts so same-batch references resolve cleanly
+        val ordered = selected.sortedBy { p ->
+            when (p.type) {
+                InboxActionType.CREATE_SUBJECT -> 0
+                InboxActionType.UPDATE_SUBJECT_SETTINGS -> 1
+                InboxActionType.ATTACH_SOURCE, InboxActionType.ATTACH_PERMANENT_SHEET -> 2
+                InboxActionType.ADD_DEADLINE, InboxActionType.COMPLETE_DEADLINE,
+                InboxActionType.ADJUST_METRIC, InboxActionType.SET_TEMPERATURE,
+                -> 3
+                InboxActionType.ADD_FACT, InboxActionType.ADD_INFO_NOTE -> 4
+                InboxActionType.DELETE_SUBJECT -> 5
+            }
+        }
+
+        suspend fun resolveTargetSubject(p: InboxProposal): Subject? {
+            if (p.subjectId.isNotBlank()) {
+                subjectDao.getById(p.subjectId)?.toDomain()?.let { return it }
+            }
+            val wanted = p.subjectName.trim()
+            if (wanted.isNotBlank() && !wanted.equals("общее", ignoreCase = true)) {
+                val match = existingSubjects.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
+                    ?: existingSubjects.firstOrNull {
+                        it.name.contains(wanted, ignoreCase = true) || wanted.contains(it.name, ignoreCase = true)
+                    }
+                if (match != null) {
+                    return subjectDao.getById(match.id)?.toDomain() ?: match
+                }
+            }
+            return null
+        }
+
+        for (p in ordered) {
+            if (p.type == InboxActionType.CREATE_SUBJECT) {
+                val cleanName = p.subjectName.trim().ifBlank { p.title.trim() }
+                if (cleanName.isBlank()) continue
+                val existingSubj = existingSubjects.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                val examEpoch = p.examIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDay() }.getOrNull() }
+                val format = p.assessmentFormat ?: io.github.deedtm.omniterm.domain.model.AssessmentFormat.GRADED
+                val target = p.targetGrade?.takeIf { it.isNotBlank() }
+                    ?: if (format == io.github.deedtm.omniterm.domain.model.AssessmentFormat.PASS_FAIL) "Зачёт" else "A"
+                if (existingSubj != null) {
+                    val fresh = subjectDao.getById(existingSubj.id)?.toDomain() ?: existingSubj
+                    val mergedRules = fresh.rules.copy(
+                        assessmentFormat = p.assessmentFormat ?: fresh.rules.assessmentFormat,
+                        importance = p.importance ?: fresh.rules.importance,
+                        gradingSystem = p.gradingSystem ?: fresh.rules.gradingSystem,
+                        passThreshold = p.passThreshold ?: fresh.rules.passThreshold,
+                        checkingFormat = p.checkingFormat ?: fresh.rules.checkingFormat,
+                        iconKey = p.iconKey ?: fresh.rules.iconKey,
+                        freeformNotes = if (p.detail.isNotBlank() && fresh.rules.freeformNotes.isBlank()) p.detail else fresh.rules.freeformNotes,
+                    )
+                    val updated = fresh.copy(
+                        targetGrade = p.targetGrade?.takeIf { it.isNotBlank() } ?: fresh.targetGrade,
+                        examEpochDay = examEpoch ?: fresh.examEpochDay,
+                        weeklyClassHours = p.weeklyClassHours ?: fresh.weeklyClassHours,
+                        submissionDaysOfWeek = p.submissionDaysOfWeek.ifEmpty { fresh.submissionDaysOfWeek },
+                        rules = mergedRules,
+                    )
+                    subjectDao.upsert(updated.toEntity())
+                    val idx = existingSubjects.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) existingSubjects[idx] = updated
+                } else {
+                    val created = Subject(
+                        id = UUID.randomUUID().toString(),
+                        name = cleanName,
+                        colorHex = palette[existingSubjects.size % palette.size],
+                        targetGrade = target,
+                        examEpochDay = examEpoch,
+                        weeklyClassHours = p.weeklyClassHours ?: 0f,
+                        submissionDaysOfWeek = p.submissionDaysOfWeek,
+                        rules = io.github.deedtm.omniterm.domain.model.AcademicRules(
+                            importance = p.importance ?: io.github.deedtm.omniterm.domain.model.CourseImportance.NORMAL,
+                            assessmentFormat = format,
+                            gradingSystem = p.gradingSystem.orEmpty(),
+                            passThreshold = p.passThreshold.orEmpty(),
+                            checkingFormat = p.checkingFormat.orEmpty(),
+                            freeformNotes = p.detail,
+                            iconKey = p.iconKey,
+                        ),
+                    )
+                    subjectDao.upsert(created.toEntity())
+                    existingSubjects.add(created)
+                }
+                applied++
+                continue
+            }
+            if (p.type == InboxActionType.ADD_INFO_NOTE) {
+                val resolvedSubj = resolveTargetSubject(p)
+                val targetSubjId = resolvedSubj?.id ?: p.subjectId.takeIf { it.isNotBlank() }
+                val normTitle = p.title.trim().lowercase()
+                val existing = existingInfoNotes.firstOrNull {
+                    it.subjectId == targetSubjId && it.title.trim().lowercase() == normTitle
+                }
+                val note = io.github.deedtm.omniterm.domain.model.StudyInfoNote(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    subjectId = targetSubjId,
+                    category = p.infoCategory,
+                    title = p.title.trim(),
+                    content = p.detail.trim(),
+                    sourceLabel = p.sourceLabel.ifBlank { "Вброс" },
+                    pinned = existing?.pinned ?: false,
+                    createdAtEpochMs = now,
+                ).toEntity()
+                studyInfoNoteDao.upsert(note)
+                if (existing == null) existingInfoNotes.add(note)
+                applied++
+                continue
+            }
+            val subject = resolveTargetSubject(p) ?: continue
+            when (p.type) {
+                InboxActionType.CREATE_SUBJECT,
+                InboxActionType.ADD_INFO_NOTE,
+                -> Unit
+                InboxActionType.UPDATE_SUBJECT_SETTINGS -> {
+                    val examEpoch = p.examIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDay() }.getOrNull() }
+                    val newFormat = p.assessmentFormat ?: subject.rules.assessmentFormat
+                    val resolvedTarget = p.targetGrade?.takeIf { it.isNotBlank() }
+                        ?: if (p.assessmentFormat == io.github.deedtm.omniterm.domain.model.AssessmentFormat.PASS_FAIL) "Зачёт" else subject.targetGrade
+                    val mergedNotes = when {
+                        p.detail.isBlank() -> subject.rules.freeformNotes
+                        subject.rules.freeformNotes.isBlank() -> p.detail
+                        subject.rules.freeformNotes.contains(p.detail, ignoreCase = true) -> subject.rules.freeformNotes
+                        else -> "${subject.rules.freeformNotes}\n${p.detail}"
+                    }
+                    val updated = subject.copy(
+                        name = p.newSubjectName?.takeIf { it.isNotBlank() } ?: subject.name,
+                        targetGrade = resolvedTarget,
+                        examEpochDay = examEpoch ?: subject.examEpochDay,
+                        weeklyClassHours = p.weeklyClassHours ?: subject.weeklyClassHours,
+                        submissionDaysOfWeek = p.submissionDaysOfWeek.ifEmpty { subject.submissionDaysOfWeek },
+                        rules = subject.rules.copy(
+                            importance = p.importance ?: subject.rules.importance,
+                            assessmentFormat = newFormat,
+                            gradingSystem = p.gradingSystem ?: subject.rules.gradingSystem,
+                            passThreshold = p.passThreshold ?: subject.rules.passThreshold,
+                            checkingFormat = p.checkingFormat ?: subject.rules.checkingFormat,
+                            freeformNotes = mergedNotes,
+                            iconKey = p.iconKey ?: subject.rules.iconKey,
+                            blueprint = subject.rules.blueprint?.copy(assessmentFormat = newFormat),
+                        ),
+                    )
+                    subjectDao.upsert(updated.toEntity())
+                    val idx = existingSubjects.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) existingSubjects[idx] = updated
+                    applied++
+                }
+                InboxActionType.DELETE_SUBJECT -> {
+                    subjectDao.deleteById(subject.id)
+                    existingSubjects.removeAll { it.id == subject.id }
+                    applied++
+                }
+                InboxActionType.ADD_FACT -> {
+                    val fact = SubjectFact(
+                        id = UUID.randomUUID().toString(),
+                        kind = p.factKind,
+                        title = p.title,
+                        summary = p.detail,
+                        createdAtEpochMs = now,
+                        resolved = false,
+                    )
+                    val updatedFacts = (listOf(fact) + subject.rules.activeFacts).take(30)
+                    subjectDao.upsert(
+                        subject.copy(rules = subject.rules.copy(activeFacts = updatedFacts)).toEntity(),
+                    )
+                    applied++
+                }
+                InboxActionType.ADD_DEADLINE -> {
+                    val dueEpoch = p.dueIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDay() }.getOrNull() }
+                    checklistDao.upsertAll(
+                        listOf(
+                            ChecklistItemEntity(
+                                id = UUID.randomUUID().toString(),
+                                subjectId = subject.id,
+                                sourceId = null,
+                                title = p.title,
+                                kind = p.taskKind.name,
+                                dueEpochDay = dueEpoch,
+                                hasLatePenalty = p.hasLatePenalty,
+                                maxLateWeeks = null,
+                                status = "TODO",
+                                sortOrder = 0,
+                            ),
+                        ),
+                    )
+                    applied++
+                }
+                InboxActionType.COMPLETE_DEADLINE -> {
+                    val needle = p.title.trim().lowercase()
+                    val existingTasks = checklistDao.observeBySubject(subject.id).first()
+                    var closedAny = false
+                    for (t in existingTasks) {
+                        if (t.status == "DONE") continue
+                        val hay = t.title.trim().lowercase()
+                        if (needle.isNotEmpty() && (hay.contains(needle) || needle.contains(hay))) {
+                            checklistDao.updateStatus(t.id, "DONE")
+                            closedAny = true
+                        }
+                    }
+                    // Also resolve any matching active fact or record completion note
+                    val updatedFacts = subject.rules.activeFacts.map { f ->
+                        val fTitle = f.title.trim().lowercase()
+                        if (!f.resolved && needle.isNotEmpty() && (fTitle.contains(needle) || needle.contains(fTitle))) {
+                            closedAny = true
+                            f.copy(resolved = true)
+                        } else {
+                            f
+                        }
+                    }
+                    val finalFacts = if (closedAny) {
+                        updatedFacts
+                    } else {
+                        val doneFact = SubjectFact(
+                            id = UUID.randomUUID().toString(),
+                            kind = SubjectFactKind.STATUS_NOTE,
+                            title = "Сдано: ${p.title}",
+                            summary = p.detail,
+                            createdAtEpochMs = now,
+                            resolved = false,
+                        )
+                        (listOf(doneFact) + updatedFacts).take(30)
+                    }
+                    subjectDao.upsert(subject.copy(rules = subject.rules.copy(activeFacts = finalFacts)).toEntity())
+                    applied++
+                }
+                InboxActionType.ADJUST_METRIC -> {
+                    val delta = p.metricDelta ?: continue
+                    val targetMetric = p.metricId?.let { mid ->
+                        metricDao.getBySubject(subject.id).firstOrNull { it.id == mid }?.toDomain()
+                    }
+                    if (targetMetric != null) {
+                        val updatedMetric = targetMetric.copy(
+                            manualAdjustment = targetMetric.manualAdjustment + delta,
+                            updatedAtEpochMs = now,
+                        )
+                        metricDao.upsert(updatedMetric.toEntity())
+                    } else {
+                        val fact = SubjectFact(
+                            id = UUID.randomUUID().toString(),
+                            kind = p.factKind,
+                            title = p.title,
+                            summary = p.detail.ifBlank { "Корректировка: ${if (delta >= 0) "+" else ""}${formatCompactNumber(delta)}" },
+                            createdAtEpochMs = now,
+                            resolved = false,
+                        )
+                        subjectDao.upsert(
+                            subject.copy(rules = subject.rules.copy(activeFacts = listOf(fact) + subject.rules.activeFacts)).toEntity(),
+                        )
+                    }
+                    applied++
+                }
+                InboxActionType.SET_TEMPERATURE -> {
+                    val temp = p.temperature ?: continue
+                    subjectDao.upsert(
+                        subject.copy(rules = subject.rules.copy(manualTemperature = temp)).toEntity(),
+                    )
+                    applied++
+                }
+                InboxActionType.ATTACH_SOURCE,
+                InboxActionType.ATTACH_PERMANENT_SHEET,
+                -> {
+                    val url = p.sheetUrl?.takeIf { it.isNotBlank() } ?: continue
+                    val existingForSubject = dataSourceDao.observeBySubject(subject.id).first()
+                    if (existingForSubject.any { it.location.equals(url, ignoreCase = true) }) {
+                        applied++
+                        continue
+                    }
+                    val inferredType = p.sourceType ?: when {
+                        url.contains("docs.google.com/spreadsheets", ignoreCase = true) -> SourceType.GOOGLE_SHEET_GRADES
+                        url.contains("github.com", ignoreCase = true) || url.contains("gitlab", ignoreCase = true) || url.contains("/git/", ignoreCase = true) ->
+                            SourceType.GIT_REPO
+                        else -> SourceType.WEB_PAGE
+                    }
+                    val src = DataSource(
+                        id = UUID.randomUUID().toString(),
+                        subjectId = subject.id,
+                        title = p.title.ifBlank {
+                            if (inferredType == SourceType.GOOGLE_SHEET_GRADES) "Таблица курса" else "Источник курса"
+                        },
+                        type = inferredType,
+                        location = url,
+                    )
+                    dataSourceDao.upsert(src.toEntity())
+                    runCatching { syncSource(src.id, allowLlmNormalization = false) }
+                    applied++
+                }
+            }
+        }
+        AppResult.Success(applied)
+    }
+
+    private suspend fun compileSingleSubjectInternal(
+        subject: Subject,
+        userInstruction: String,
+        providerType: ProviderType,
+        llm: LlmProvider,
+        modelId: String,
+    ): AppResult<CourseBlueprint> {
+        val freshSubject = subjectDao.getById(subject.id)?.toDomain() ?: subject
+        val profile = preferencesStore.observeProfile().first()
+        val sources = dataSourceDao.observeBySubject(freshSubject.id).first().map { it.toDomain() }
+        val now = System.currentTimeMillis()
+        val compact = providerType.isLocal
+        val anonymizeCloud = profile.anonymizeCloudPrompts && !providerType.isLocal
+
+        val sheetSources = sources.filter {
+            it.type == SourceType.GOOGLE_SHEET_GRADES || it.type == SourceType.GOOGLE_SHEET_SYLLABUS
+        }
+        val docSources = sources.filter {
+            it.type != SourceType.GOOGLE_SHEET_GRADES && it.type != SourceType.GOOGLE_SHEET_SYLLABUS
+        }
+
+        val fetchedBySourceId = linkedMapOf<String, FetchedSheet>()
+        val baselineBySourceId = linkedMapOf<String, SheetSchemaMapping>()
+        val catalogsBySourceId = linkedMapOf<String, SheetSourceCatalog>()
+        val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+
+        sheetSources.forEach { src ->
+            val fetched = runCatching {
+                fetchGoogleSheet(src.location, src.selectedTab, profile.groupCode)
+            }.getOrElse { ex ->
+                logger.error("BlueprintCompile", "Не удалось загрузить таблицу «${src.title}»: ${ex.message}")
+                return@forEach
+            }
+            val baseline = HeuristicSheetSchemaDetector.detect(
+                rows = fetched.rows,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+            ).let {
+                if (src.type == SourceType.GOOGLE_SHEET_SYLLABUS) it.copy(sheetKind = SheetKind.SYLLABUS_TABLE) else it
+            }
+            val catalog = SheetCatalogBuilder.build(
+                sourceId = src.id,
+                sourceTitle = src.title,
+                primaryTabName = fetched.selectedTab ?: src.selectedTab ?: "Основной лист",
+                primaryRows = fetched.rows,
+                primaryColors = fetched.cellColors,
+                secondaryTabs = fetched.secondaryTabs,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+                today = today,
+            )
+            fetchedBySourceId[src.id] = fetched
+            baselineBySourceId[src.id] = baseline
+            catalogsBySourceId[src.id] = catalog
+        }
+
+        val materialBundles = mutableListOf<CourseBlueprintPromptBuilder.MaterialSourceBundle>()
+        docSources.forEach { src ->
+            var digest = materialDigestDao.getBySourceId(src.id)
+            if (digest == null || digest.compactTextCache.isBlank()) {
+                runCatching {
+                    val synced = when (src.type) {
+                        SourceType.LOCAL_PDF -> syncLocalPdf(src, now)
+                        SourceType.LOCAL_DOCUMENT -> syncLocalTextDoc(src, now)
+                        SourceType.WEB_PAGE,
+                        SourceType.GIT_REPO -> syncWebOrGit(src, now)
+                        SourceType.PASTED_NOTE -> syncPastedNote(src, now)
+                        else -> src
+                    }
+                    dataSourceDao.upsert(synced.toEntity())
+                }
+                digest = materialDigestDao.getBySourceId(src.id)
+            }
+            val idxDomain = digest?.toDomain()
+            val bodyText = digest?.compactTextCache.orEmpty().ifBlank { idxDomain?.compactSummary.orEmpty() }
+            if (bodyText.isNotBlank()) {
+                materialBundles.add(
+                    CourseBlueprintPromptBuilder.MaterialSourceBundle(
+                        sourceId = src.id,
+                        title = src.title,
+                        docKind = idxDomain?.docKind ?: src.type.name,
+                        compactText = bodyText,
+                    ),
+                )
+            }
+        }
+
+        val (sysPrompt, usrPrompt) = CourseBlueprintPromptBuilder.buildCompilePrompt(
+            profile = profile,
+            subject = freshSubject,
+            catalogs = catalogsBySourceId.values.toList(),
+            materials = materialBundles,
+            existingBlueprint = freshSubject.rules.blueprint,
+            userInstruction = userInstruction,
+            anonymize = anonymizeCloud,
+            compactMode = compact,
+            todayIsoDate = today.toString(),
+        )
+
+        val maxTokens = if (compact) 700 else 2048
+        val response = when (val res = llm.completeJson(sysPrompt, usrPrompt, modelId, maxOutputTokens = maxTokens)) {
+            is AppResult.Failure -> return res
+            is AppResult.Success -> res.value
+        }
+
+        val usedModel = response.modelUsed.ifBlank { modelId }
+        tokenUsageDao.insert(
+            TokenUsageRecord(
+                id = UUID.randomUUID().toString(),
+                timestampEpochMs = now,
+                providerId = providerType.name,
+                modelId = usedModel,
+                operation = "COURSE_BLUEPRINT_COMPILE",
+                promptTokens = response.promptTokens,
+                cachedPromptTokens = response.cachedPromptTokens,
+                completionTokens = response.completionTokens,
+                estimatedCostUsd = TokenEstimator.estimateCostUsd(
+                    modelId = usedModel,
+                    promptTokens = response.promptTokens,
+                    cachedPromptTokens = response.cachedPromptTokens,
+                    completionTokens = response.completionTokens,
+                ),
+            ).toEntity(),
+        )
+
+        val (parsed, parseErr) = JsonExtractor.parseCourseBlueprintWithError(
+            rawContent = response.content,
+            generatedBy = providerType.name,
+            generatedAtEpochMs = now,
+            catalogsBySourceId = catalogsBySourceId,
+            baselinesBySourceId = baselineBySourceId,
+        )
+        if (parsed == null) {
+            logger.error(
+                "BlueprintCompile",
+                "Не удалось разобрать JSON паспорта курса «${freshSubject.name}» от ${providerType.name}/$usedModel: ${parseErr ?: "пусто"}",
+                response.content.take(1500),
+            )
+            return AppResult.Failure(
+                AppError.Parse("Модель вернула некорректный паспорт курса (подробности в журнале)"),
+            )
+        }
+
+        val finalBlueprint = parsed.blueprint.copy(version = 2)
+        val updatedTargetGrade = if (
+            finalBlueprint.assessmentFormat == AssessmentFormat.PASS_FAIL &&
+            (freshSubject.targetGrade == "A" || freshSubject.targetGrade == "5" || freshSubject.targetGrade.isBlank())
+        ) {
+            "Зачёт"
+        } else {
+            freshSubject.targetGrade
+        }
+        val updatedSubject = freshSubject.copy(
+            targetGrade = updatedTargetGrade,
+            rules = freshSubject.rules.copy(
+                assessmentFormat = finalBlueprint.assessmentFormat,
+                gradingSystem = finalBlueprint.gradingSummary.ifBlank { freshSubject.rules.gradingSystem },
+                blueprint = finalBlueprint,
+            ),
+        )
+        subjectDao.upsert(updatedSubject.toEntity())
+
+        // Remove legacy auto-imported undated lecture/exam-question clutter
+        checklistDao.deleteUndatedAutoImportedBySubject(updatedSubject.id)
+
+        materializeBlueprintTrackers(
+            subject = updatedSubject,
+            blueprint = finalBlueprint,
+            sheetSourceIds = fetchedBySourceId.keys.toList(),
+            now = now,
+        )
+
+        sheetSources.forEach { src ->
+            val fetched = fetchedBySourceId[src.id] ?: return@forEach
+            val baseline = baselineBySourceId[src.id] ?: return@forEach
+            val existingMapping = src.schemaMappingJson?.let {
+                runCatching { dataJson.decodeFromString<SheetSchemaMapping>(it) }.getOrNull()
+            }
+            val aiMapping = parsed.sheetMappingsBySourceId[src.id]
+            val baseMapping = aiMapping ?: baseline
+            val resolvedUseColor = if (existingMapping?.generatedBy == "MANUAL") {
+                existingMapping.useColorBasedEvaluation
+            } else {
+                baseMapping.useColorBasedEvaluation
+            }
+            val resolvedDefaultPolicy = baseMapping.defaultTaskRetakePolicy
+                .takeIf { it != TaskRetakePolicy.UNKNOWN }
+                ?: finalBlueprint.urgencyPolicy.defaultTaskPolicy
+            val resolvedMapping = baseMapping.copy(
+                taskColumns = baseMapping.taskColumns.ifEmpty { baseline.taskColumns },
+                commentColumnIndices = baseMapping.commentColumnIndices.ifEmpty { baseline.commentColumnIndices },
+                useColorBasedEvaluation = resolvedUseColor,
+                defaultTaskRetakePolicy = resolvedDefaultPolicy,
+                headerFingerprint = baseline.headerFingerprint,
+            )
+            applyMappingAndPersist(src, fetched, resolvedMapping, profile, now, forceAiReevaluate = true)
+        }
+
+        syncExtractedSheetEventsForSourceId(
+            sourceId = "bp_${updatedSubject.id}",
+            subjectId = updatedSubject.id,
+            events = finalBlueprint.upcomingEvents,
+            today = today,
+        )
+
+        return AppResult.Success(finalBlueprint)
+    }
+
+    private suspend fun materializeBlueprintTrackers(
+        subject: Subject,
+        blueprint: CourseBlueprint,
+        sheetSourceIds: List<String>,
+        now: Long,
+    ) {
+        val existingAll = metricDao.getBySubject(subject.id).map { it.toDomain() }
+        val prefix = "bp_${subject.id}_"
+        val existingById = existingAll.associateBy { it.id }
+
+        val desiredIds = mutableSetOf<String>()
+        val singleFallbackSheetId = sheetSourceIds.singleOrNull()
+        val toUpsert = blueprint.autoTrackers.map { spec ->
+            val metricId = "$prefix${spec.id}"
+            desiredIds.add(metricId)
+            val prev = existingById[metricId]
+            val dueEpoch = spec.deadlineIsoDate?.let { raw ->
+                runCatching { LocalDate.parse(raw).toEpochDay() }.getOrNull()
+            }
+            SubjectMetric(
+                id = metricId,
+                subjectId = subject.id,
+                title = spec.title,
+                currentNumeric = prev?.currentNumeric,
+                manualAdjustment = prev?.manualAdjustment ?: 0.0,
+                targetNumeric = spec.targetNumeric,
+                maxNumeric = spec.maxNumeric,
+                currentText = prev?.currentText.orEmpty(),
+                unit = spec.unit,
+                isHardBarrier = spec.isHardBarrier,
+                deadlineEpochDay = dueEpoch,
+                maxWeeklyRate = spec.maxWeeklyRate,
+                linkedSourceId = spec.sourceId ?: singleFallbackSheetId,
+                linkedColumnHeader = spec.columnHeaderHint,
+                updatedAtEpochMs = now,
+            )
+        }
+
+        existingAll.filter { it.id.startsWith(prefix) && it.id !in desiredIds }
+            .forEach { obsolete -> metricDao.deleteById(obsolete.id) }
+
+        if (toUpsert.isNotEmpty()) {
+            metricDao.upsertAll(toUpsert.map { it.toEntity() })
+        }
+    }
+
+    override suspend fun normalizeMaterialWithAi(
+        sourceId: String,
+        overrideProvider: ProviderType?,
+        overrideModelId: String?,
+    ): AppResult<CanonicalMaterialIndex> =
+        withContext(dispatchers.io) {
+            val source = dataSourceDao.getById(sourceId)?.toDomain()
+                ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
+            val digest = materialDigestDao.getBySourceId(sourceId)
+                ?: return@withContext AppResult.Failure(AppError.Parse("Сначала синхронизируйте материал"))
+            val currentIndex = digest.toDomain()
+                ?: return@withContext AppResult.Failure(AppError.Parse("Индекс материала пуст"))
+
+            if (digest.compactTextCache.isBlank()) {
+                return@withContext AppResult.Success(currentIndex)
+            }
+
+            val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
+            val config = preferencesStore.observeLlmConfig().first()
+            val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+                ?: config.selectedModelByProvider[providerType]?.takeIf { it.isNotBlank() }
+                ?: providerType.defaultModels.firstOrNull().orEmpty()
+
+            aiJobManager.runExclusive(
+                kind = AiJobKind.MATERIAL_NORMALIZATION,
+                label = "Нормализация: ${source.title}",
+                provider = providerType,
+                modelId = modelId,
+                estimatedDurationMs = if (providerType.isLocal) 22_000L else 8_000L,
+                summarizeSuccess = { "Выделено ${it.topics.size} тем" },
+            ) {
+                val compact = providerType.isLocal
+                val (sysPrompt, usrPrompt) = CanonicalSchemaPromptBuilder.buildMaterialNormalizationPrompt(
+                    sourceTitle = source.title,
+                    rawCompactText = digest.compactTextCache,
+                    compactMode = compact,
+                )
+
+                val maxTokens = if (compact) 450 else 4096
+                val response = when (val res = llm.completeJson(sysPrompt, usrPrompt, modelId, maxOutputTokens = maxTokens)) {
+                    is AppResult.Failure -> return@runExclusive res
+                    is AppResult.Success -> res.value
+                }
+
+                val usedModel = response.modelUsed.ifBlank { modelId }
+                val (norm, parseErr) = JsonExtractor.parseMaterialNormWithError(response.content)
+                if (norm == null) {
+                    logger.error(
+                        "MaterialNorm",
+                        "Не удалось разобрать JSON материала (${providerType.name}/$usedModel): ${parseErr ?: "пусто"}",
+                        response.content.take(1500),
+                    )
+                    return@runExclusive AppResult.Failure(
+                        AppError.Parse("Не удалось разобрать ответ нормализации (подробности в журнале)"),
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                tokenUsageDao.insert(
+                    TokenUsageRecord(
+                        id = UUID.randomUUID().toString(),
+                        timestampEpochMs = now,
+                        providerId = providerType.name,
+                        modelId = usedModel,
+                        operation = "MATERIAL_NORMALIZATION",
+                        promptTokens = response.promptTokens,
+                        cachedPromptTokens = response.cachedPromptTokens,
+                        completionTokens = response.completionTokens,
+                        estimatedCostUsd = TokenEstimator.estimateCostUsd(
+                            modelId = usedModel,
+                            promptTokens = response.promptTokens,
+                            cachedPromptTokens = response.cachedPromptTokens,
+                            completionTokens = response.completionTokens,
+                        ),
+                    ).toEntity(),
+                )
+
+                val updatedIndex = currentIndex.copy(
+                    topics = norm.topics.ifEmpty { currentIndex.topics },
+                    rulesExtracted = norm.rulesExtracted.ifEmpty { currentIndex.rulesExtracted },
+                    compactSummary = norm.compactSummary.ifBlank { currentIndex.compactSummary },
+                    normalizedBy = providerType.name,
+                )
+                materialDigestDao.upsert(updatedIndex.toEntity(source.subjectId, digest.compactTextCache, now))
+                AppResult.Success(updatedIndex)
+            }
+        }
+
+    override suspend fun importSubjectsFromSchedule(
+        scheduleUrl: String,
+        groupCode: String,
+    ): AppResult<List<ImportedScheduleSubject>> = withContext(dispatchers.io) {
+        val url = scheduleUrl.trim()
+        if (url.isBlank()) {
+            return@withContext AppResult.Failure(AppError.Parse("Укажите ссылку на расписание (Google Таблица или сайт HTML)"))
+        }
+        val isGoogleSheet = url.contains("docs.google.com/spreadsheets", ignoreCase = true)
+        try {
+            if (isGoogleSheet) {
+                if (groupCode.isBlank()) {
+                    return@withContext AppResult.Failure(AppError.Parse("Укажите код группы (например, M9101)"))
+                }
+                val fetched = fetchGoogleSheet(url, selectedTab = null)
+                val subjects = ScheduleSubjectImporter.extractSubjectsForGroup(fetched.rows, groupCode)
+                if (subjects.isNotEmpty()) {
+                    return@withContext AppResult.Success(subjects)
+                }
+                return@withContext AppResult.Failure(AppError.Parse("Группа «$groupCode» не найдена в таблице расписания"))
+            }
+
+            // HTML webpage schedule import (supports any university HTML schedule portal)
+            val html = httpClient.get(url).bodyAsText()
+            val deterministic = io.github.deedtm.omniterm.data.parser.web.HtmlScheduleImporter
+                .extractSubjectsFromHtml(html, groupCode)
+            if (deterministic.isNotEmpty()) {
+                return@withContext AppResult.Success(deterministic)
+            }
+
+            // Fallback: let the user's configured AI extract subjects from the compact HTML text
+            val compactText = io.github.deedtm.omniterm.data.parser.web.HtmlScheduleImporter
+                .toCompactScheduleText(html, maxChars = 6_000)
+            if (compactText.isBlank()) {
+                return@withContext AppResult.Failure(AppError.Parse("На странице не найдено текста расписания"))
+            }
+            val aiExtracted = extractScheduleSubjectsWithAi(compactText, groupCode)
+            if (aiExtracted.isNotEmpty()) {
+                AppResult.Success(aiExtracted)
+            } else {
+                AppResult.Failure(AppError.Parse("Не удалось распознать предметы со страницы расписания — попробуйте кинуть ссылку во «Вброс»"))
+            }
+        } catch (ex: Exception) {
+            AppResult.Failure(AppError.Network(ex.message ?: "Не удалось загрузить расписание"))
+        }
+    }
+
+    private suspend fun extractScheduleSubjectsWithAi(
+        compactScheduleText: String,
+        groupCode: String,
+    ): List<ImportedScheduleSubject> {
+        val cfg = preferencesStore.observeLlmConfig().first()
+        val providerType = cfg.activeProvider
+        val llm = llmRouter.providerFor(providerType, cfg)
+        if (llm.checkAvailability() != io.github.deedtm.omniterm.domain.model.LlmAvailability.Available) {
+            return emptyList()
+        }
+        val modelId = cfg.activeModel()
+        val sys = """
+Извлеки список уникальных учебных предметов из текста расписания.
+Верни СТРОГО JSON без markdown:
+{"subjects":[{"name":"Название предмета","weeklyClassHours":3.0,"classDaysOfWeek":[1,3]}]}
+Дни недели: 1=Пн..7=Вс. Игнорируй номера аудиторий, ФИО преподавателей и названия дней недели.
+        """.trimIndent()
+        val usr = buildString {
+            if (groupCode.isNotBlank()) appendLine("Группа: $groupCode")
+            append(compactScheduleText)
+        }
+        val res = llm.completeJson(sys, usr, modelId, maxOutputTokens = if (providerType.isLocal) 500 else 1200)
+        val raw = (res as? AppResult.Success)?.value?.content ?: return emptyList()
+        val repaired = JsonExtractor.repairJson(raw)
+        return runCatching {
+            val obj = dataJson.parseToJsonElement(repaired) as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+            val arr = obj["subjects"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val item = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val name = (item["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                    ?.takeIf { it.length >= 2 } ?: return@mapNotNull null
+                val hours = (item["weeklyClassHours"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.content?.toFloatOrNull()?.coerceIn(1f, 16f) ?: 3f
+                val days = (item["classDaysOfWeek"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() }
+                    ?.filter { it in 1..7 }
+                    ?.distinct()
+                    ?.sorted()
+                    .orEmpty()
+                ImportedScheduleSubject(name = name, weeklyClassHours = hours, classDaysOfWeek = days)
+            }.distinctBy { it.name.lowercase() }
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun attachLocalDocument(
+        subjectId: String,
+        uriString: String,
+        displayName: String,
+        typeHint: SourceType?,
+    ): AppResult<DataSource> = withContext(dispatchers.io) {
+        runCatching {
+            val uri = Uri.parse(uriString)
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val inferredType = typeHint ?: if (displayName.endsWith(".pdf", ignoreCase = true)) {
+                SourceType.LOCAL_PDF
+            } else {
+                SourceType.LOCAL_DOCUMENT
+            }
+            val source = DataSource(
+                id = UUID.randomUUID().toString(),
+                subjectId = subjectId,
+                title = displayName.ifBlank { "Локальный файл" },
+                type = inferredType,
+                location = uriString,
+                syncStatus = SyncStatus.NEVER_SYNCED,
+            )
+            dataSourceDao.upsert(source.toEntity())
+            source
+        }.fold(
+            onSuccess = { syncSource(it.id, allowLlmNormalization = false) },
+            onFailure = { AppResult.Failure(AppError.Storage(it.message ?: "Ошибка привязки файла")) },
+        )
+    }
+
+    private suspend fun syncGoogleSheet(
+        source: DataSource,
+        profile: StudentProfile,
+        now: Long,
+    ): DataSource {
+        val fetched = fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+        val existingMapping = source.schemaMappingJson?.let {
+            runCatching { dataJson.decodeFromString<SheetSchemaMapping>(it) }.getOrNull()
+        }
+
+        val heuristic = HeuristicSheetSchemaDetector.detect(
+            rows = fetched.rows,
+            userFullName = profile.fullName,
+            userGroupCode = profile.groupCode,
+        )
+
+        val chosenMapping: SheetSchemaMapping
+        val status: SyncStatus
+
+        if (existingMapping != null) {
+            val newFp = HeuristicSheetSchemaDetector.computeHeaderFingerprint(
+                fetched.rows,
+                existingMapping.headerRowCount,
+            )
+            val existingPoisoned = existingMapping.generatedBy != "MANUAL" &&
+                isCachedMappingPoisoned(existingMapping, fetched.rows, heuristic)
+            if (existingMapping.generatedBy == "MANUAL" ||
+                (existingMapping.generatedBy != "HEURISTIC" &&
+                    existingMapping.headerFingerprint == newFp &&
+                    !existingPoisoned)
+            ) {
+                chosenMapping = existingMapping
+                status = SyncStatus.SYNCED
+            } else if (existingMapping.generatedBy == "HEURISTIC" || existingPoisoned) {
+                chosenMapping = heuristic.copy(
+                    useColorBasedEvaluation = existingMapping.useColorBasedEvaluation,
+                    sheetNotes = existingMapping.sheetNotes,
+                    extractedEvents = existingMapping.extractedEvents,
+                )
+                status = SyncStatus.SYNCED
+            } else {
+                chosenMapping = heuristic.copy(
+                    useColorBasedEvaluation = existingMapping.useColorBasedEvaluation,
+                    sheetNotes = existingMapping.sheetNotes,
+                    extractedEvents = existingMapping.extractedEvents,
+                )
+                status = SyncStatus.NEEDS_SCHEMA_REVIEW
+            }
+        } else {
+            chosenMapping = heuristic.let {
+                if (source.type == SourceType.GOOGLE_SHEET_SYLLABUS) it.copy(sheetKind = SheetKind.SYLLABUS_TABLE) else it
+            }
+            status = SyncStatus.SYNCED
+        }
+
+        applyMappingAndPersist(source, fetched, chosenMapping, profile, now, overrideStatus = status)
+        return dataSourceDao.getById(source.id)?.toDomain() ?: source.copy(syncStatus = status)
+    }
+
+    /**
+     * Sends ONLY the anonymized academic-group slice + formula hints to the user's single configured
+     * AI model so the AI directly determines true score, group median, percentile, and lagging tasks
+     * without fragile column-guessing heuristics. Falls back cleanly to null when offline/unconfigured.
+     */
+    private suspend fun evaluateGroupSliceWithAi(
+        source: DataSource,
+        subject: Subject?,
+        slice: io.github.deedtm.omniterm.data.parser.sheets.GroupSliceExtractor.GroupSliceResult,
+        effectiveSliceHash: String,
+        previousScore: Double?,
+        todayIsoDate: String,
+        now: Long,
+    ): CanonicalGradeSummary? {
+        val cfg = preferencesStore.observeLlmConfig().first()
+        val providerType = cfg.activeProvider
+        val llm = llmRouter.providerFor(providerType, cfg)
+        if (llm.checkAvailability() != io.github.deedtm.omniterm.domain.model.LlmAvailability.Available) {
+            return null
+        }
+        val modelId = cfg.activeModel()
+        val (sysPrompt, usrPrompt) = io.github.deedtm.omniterm.domain.engine.AiSheetEvaluationPromptBuilder.build(
+            subject = subject,
+            sourceTitle = source.title,
+            groupSliceText = slice.sliceText,
+            todayIsoDate = todayIsoDate,
+        )
+
+        val maxOut = if (providerType.isLocal) 512 else 1400
+        val raw = when (val res = llm.completeJson(sysPrompt, usrPrompt, modelId, maxOutputTokens = maxOut)) {
+            is AppResult.Success -> res.value
+            is AppResult.Failure -> {
+                logger.warn("AiSheetEval", "Не удалось разобрать кусок группы ИИ (${source.title}): ${res.error.message}")
+                return null
+            }
+        }
+
+        val usedModel = raw.modelUsed.ifBlank { modelId }
+        tokenUsageDao.insert(
+            TokenUsageRecord(
+                id = UUID.randomUUID().toString(),
+                timestampEpochMs = now,
+                providerId = providerType.name,
+                modelId = usedModel,
+                operation = "SHEET_GROUP_EVAL",
+                promptTokens = raw.promptTokens,
+                cachedPromptTokens = raw.cachedPromptTokens,
+                completionTokens = raw.completionTokens,
+                estimatedCostUsd = TokenEstimator.estimateCostUsd(
+                    modelId = usedModel,
+                    promptTokens = raw.promptTokens,
+                    cachedPromptTokens = raw.cachedPromptTokens,
+                    completionTokens = raw.completionTokens,
+                ),
+            ).toEntity(),
+        )
+
+        val (eval, parseErr) = JsonExtractor.parseAiSheetEvaluationWithError(raw.content)
+        if (eval == null) {
+            logger.warn("AiSheetEval", "Ошибка JSON разбора таблицы (${source.title}): ${parseErr ?: "пусто"}", raw.content.take(800))
+            return null
+        }
+
+        val deltaMed = if (eval.studentScore != null && eval.groupMedian != null) {
+            kotlin.math.round((eval.studentScore - eval.groupMedian) * 100.0) / 100.0
+        } else {
+            null
+        }
+        val deltaPrev = if (eval.studentScore != null && previousScore != null) {
+            kotlin.math.round((eval.studentScore - previousScore) * 100.0) / 100.0
+        } else {
+            null
+        }
+        val taskComparisons = eval.laggingTasks.map { t ->
+            io.github.deedtm.omniterm.domain.model.CanonicalTaskComparison(
+                taskTitle = t.title,
+                studentRawValue = t.studentValue,
+                groupCompletionRate = t.groupCompletionRate,
+                isLaggingBehindGroup = true,
+            )
+        }
+
+        logger.info(
+            "AiSheetEval",
+            "ИИ разобрал группу (${source.title}): score=${eval.studentScore}, med=${eval.groupMedian}, n=${slice.peerCount}",
+        )
+
+        return CanonicalGradeSummary(
+            sourceId = source.id,
+            sourceTitle = source.title,
+            matchedStudentDisplay = slice.matchedStudentDisplay,
+            matchedGroup = slice.matchedGroup,
+            studentScore = eval.studentScore,
+            maxScore = eval.maxScore,
+            gradeLabel = eval.gradeLabel,
+            admissionStatus = eval.admissionStatus,
+            groupPeerCount = slice.peerCount,
+            groupMedian = eval.groupMedian,
+            groupMax = eval.groupMax,
+            studentPercentile = eval.studentPercentile,
+            deltaFromMedian = deltaMed,
+            scoreDeltaSinceLastSync = deltaPrev,
+            taskComparisons = taskComparisons,
+            availableColumnHeaders = slice.availableColumnHeaders,
+            rawStudentRowDigest = slice.myRowSummary,
+            aiEvaluatedSliceHash = effectiveSliceHash,
+            aiSummaryNote = eval.summaryNote,
+            updatedAtEpochMs = now,
+        )
+    }
+
+    /**
+     * Detects stale non-manual cached schemas whose single total or grade column points to
+     * a broken formula (#REF!), a constant column (e.g. semester number), or a per-assignment
+     * repeated leaf header (e.g. one HW's "Оценка" or "Сумма" repeated across multiple blocks).
+     */
+    private fun isCachedMappingPoisoned(
+        cached: SheetSchemaMapping,
+        rows: List<List<String>>,
+        freshHeuristic: SheetSchemaMapping,
+    ): Boolean {
+        if (cached.sheetKind != SheetKind.GRADE_TABLE || rows.isEmpty()) return false
+        val headerRows = rows.take(cached.headerRowCount.coerceIn(1, 6))
+        val maxCols = (headerRows + rows.drop(cached.dataStartRow).take(15)).maxOfOrNull { it.size } ?: 0
+        val stacked = HeuristicSheetSchemaDetector.buildStackedColumnHeaders(headerRows, maxCols)
+        val leafCounts = stacked
+            .map { it.substringAfterLast(" > ").trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+
+        val dataRows = rows.drop(cached.dataStartRow).take(20)
+
+        fun isColBrokenOrConstant(col: Int): Boolean {
+            val cells = dataRows.mapNotNull { it.getOrNull(col)?.trim()?.takeIf(String::isNotBlank) }
+            if (cells.isEmpty()) return true
+            val errors = cells.count { HeuristicSheetSchemaDetector.isFormulaError(it) }
+            val nums = cells.mapNotNull { if (HeuristicSheetSchemaDetector.isFormulaError(it)) null else HeuristicSheetSchemaDetector.parseLocaleDouble(it) }
+            if (errors >= 2 && nums.isEmpty()) return true
+            if (nums.size >= 3 && nums.distinct().size <= 1) return true
+            return false
+        }
+
+        val totalCol = cached.totalScoreColumnIndex
+        if (cached.totalScoreMode == TotalScoreMode.SINGLE_COLUMN && totalCol != null) {
+            val totalLeaf = stacked.getOrNull(totalCol)?.substringAfterLast(" > ")?.trim()?.lowercase().orEmpty()
+            if ((leafCounts[totalLeaf] ?: 0) >= 2) return true
+            if (isColBrokenOrConstant(totalCol)) return true
+        }
+        if (cached.totalScoreMode == TotalScoreMode.SINGLE_COLUMN &&
+            totalCol == null &&
+            cached.sumScoreColumnIndices.isEmpty() &&
+            (freshHeuristic.totalScoreColumnIndex != null || freshHeuristic.sumScoreColumnIndices.size >= 2)
+        ) {
+            return true
+        }
+        val gradeCol = cached.gradeColumnIndex
+        if (gradeCol != null) {
+            val gradeLeaf = stacked.getOrNull(gradeCol)?.substringAfterLast(" > ")?.trim()?.lowercase().orEmpty()
+            if ((leafCounts[gradeLeaf] ?: 0) >= 2) return true
+        }
+        return false
+    }
+
+    private suspend fun applyMappingAndPersist(
+        source: DataSource,
+        fetched: FetchedSheet,
+        mapping: SheetSchemaMapping,
+        profile: StudentProfile,
+        now: Long,
+        overrideStatus: SyncStatus = SyncStatus.SYNCED,
+        forceAiReevaluate: Boolean = false,
+    ): CanonicalGradeSummary {
+        val previous = gradeSnapshotDao.getBySourceId(source.id)?.toDomain()
+        val subject = subjectDao.getById(source.subjectId)?.toDomain()
+        val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+        val groupSlice = io.github.deedtm.omniterm.data.parser.sheets.GroupSliceExtractor.extract(
+            tabName = fetched.selectedTab ?: source.title,
+            rows = fetched.rows,
+            cellColors = fetched.cellColors,
+            sampleFormulasByCol = fetched.sampleFormulasByCol,
+            userFullName = profile.fullName,
+            userGroupCode = profile.groupCode,
+        )
+        val rulesFingerprint = subject?.let { s ->
+            val factsSig = s.rules.activeFacts.filter { !it.resolved }.take(8).joinToString(";") { "${it.id}:${it.title}" }
+            "${s.rules.gradingSystem}|${s.rules.passThreshold}|${s.rules.checkingFormat}|${s.rules.freeformNotes.take(400)}|${s.rules.blueprint?.gradingSummary.orEmpty()}|$factsSig"
+        }.orEmpty()
+        val effectiveSliceHash = ContentHasher.sha256("${groupSlice.sliceHash}|$rulesFingerprint")
+
+        val aiEvaluatedSummary: CanonicalGradeSummary? = if (
+            mapping.generatedBy != "MANUAL" &&
+            mapping.sheetKind == SheetKind.GRADE_TABLE &&
+            groupSlice.hasStudentRow &&
+            groupSlice.sliceText.isNotBlank()
+        ) {
+            if (!forceAiReevaluate && previous != null && previous.aiEvaluatedSliceHash == effectiveSliceHash) {
+                previous.copy(updatedAtEpochMs = now)
+            } else {
+                evaluateGroupSliceWithAi(
+                    source = source,
+                    subject = subject,
+                    slice = groupSlice,
+                    effectiveSliceHash = effectiveSliceHash,
+                    previousScore = previous?.studentScore,
+                    todayIsoDate = today.toString(),
+                    now = now,
+                )
+            }
+        } else {
+            null
+        }
+
+        val baseSummary = aiEvaluatedSummary ?: CanonicalSheetApplier.apply(
+            sourceId = source.id,
+            sourceTitle = source.title,
+            rows = fetched.rows,
+            mapping = mapping,
+            userFullName = profile.fullName,
+            userGroupCode = profile.groupCode,
+            previousScore = previous?.studentScore,
+            nowEpochMs = now,
+            cellColors = fetched.cellColors,
+            secondaryTabs = fetched.secondaryTabs,
+        )
+
+        val extraSummaries = mutableListOf<String>()
+        val extraColumnHeaders = mutableListOf<String>()
+        val secondaryRowValues = linkedMapOf<String, String>()
+        val deterministicEvents = mutableListOf<ExtractedSheetEvent>()
+        deterministicEvents += SheetEventsExtractor.extract(
+            rows = fetched.rows,
+            sourceTitle = source.title,
+            tabName = fetched.selectedTab,
+            today = today,
+        )
+
+        fetched.secondaryTabs.forEach { (tabName, tabPair) ->
+            val (tabRows, tabColors) = tabPair
+            if (tabRows.isEmpty()) return@forEach
+            deterministicEvents += SheetEventsExtractor.extract(
+                rows = tabRows,
+                sourceTitle = source.title,
+                tabName = tabName,
+                today = today,
+            )
+
+            val isRosterTab = HeuristicSheetSchemaDetector.isStudentRoster(tabRows)
+            val tabMapping = HeuristicSheetSchemaDetector.detect(
+                rows = tabRows,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+            )
+            val tabSummary = CanonicalSheetApplier.apply(
+                sourceId = "${source.id}#$tabName",
+                sourceTitle = tabName,
+                rows = tabRows,
+                mapping = tabMapping,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+                previousScore = null,
+                nowEpochMs = now,
+                cellColors = tabColors,
+            )
+            val targetPresentInRoster = !isRosterTab || tabSummary.matchedStudentDisplay.isNotBlank()
+            if (!targetPresentInRoster) {
+                // Skip secondary gradebook/roster tabs that belong to other cohorts and omit target student
+                return@forEach
+            }
+
+            tabSummary.availableColumnHeaders.forEach { hdr ->
+                extraColumnHeaders.add("$tabName / $hdr")
+            }
+            val tabValues = CanonicalSheetApplier.extractTargetRowValues(
+                rows = tabRows,
+                mapping = tabMapping,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+            )
+            tabValues.forEach { (hdr, value) ->
+                secondaryRowValues["$tabName / $hdr"] = value
+            }
+            val formatted = formatSecondaryTabSummary(tabName, tabSummary, tabRows, isRosterTab)
+            if (formatted.isNotBlank()) {
+                extraSummaries.add(formatted)
+            }
+        }
+
+        val summary = baseSummary.copy(
+            availableColumnHeaders = (baseSummary.availableColumnHeaders + extraColumnHeaders).distinct(),
+            extraTabsSummary = extraSummaries,
+        )
+
+        // Semantic equality check: if only volatile timestamp cells changed and canonical student/group
+        // summary is identical, keep the existing snapshot so UI/LLM cache is never needlessly invalidated.
+        val semanticNew = semanticSummaryFingerprint(summary)
+        val semanticOld = previous?.let(::semanticSummaryFingerprint)
+        if (semanticOld == null || semanticOld != semanticNew) {
+            gradeSnapshotDao.upsert(summary.toEntity(source.subjectId))
+        }
+        syncLinkedMetrics(source, fetched, mapping, summary, secondaryRowValues, profile, now)
+        syncExtractedSheetEvents(
+            source = source,
+            events = (mapping.extractedEvents + deterministicEvents),
+            today = today,
+        )
+
+        val updatedSource = source.copy(
+            selectedTab = fetched.selectedTab ?: source.selectedTab,
+            availableTabs = fetched.availableTabs.ifEmpty { source.availableTabs },
+            contentHash = fetched.contentHash,
+            headerFingerprint = mapping.headerFingerprint,
+            schemaMappingJson = dataJson.encodeToString(mapping),
+            lastSyncedEpochMs = now,
+            syncStatus = overrideStatus,
+            lastError = null,
+        )
+        dataSourceDao.upsert(updatedSource.toEntity())
+        return if (previous != null && semanticOld == semanticNew) previous else summary
+    }
+
+    private fun formatSecondaryTabSummary(
+        tabName: String,
+        tabSummary: CanonicalGradeSummary,
+        tabRows: List<List<String>>,
+        isRosterTab: Boolean = false,
+    ): String {
+        if (isRosterTab && tabSummary.matchedStudentDisplay.isBlank()) {
+            return ""
+        }
+        val parts = mutableListOf<String>()
+        tabSummary.studentScore?.let { sc ->
+            val maxPart = tabSummary.maxScore?.let { "/${formatCompactNumber(it)}" } ?: ""
+            parts += "балл ${formatCompactNumber(sc)}$maxPart"
+        }
+        if (tabSummary.gradeLabel.isNotBlank()) parts += tabSummary.gradeLabel
+        if (tabSummary.admissionStatus.isNotBlank()) parts += tabSummary.admissionStatus
+        val lagging = tabSummary.taskComparisons.filter { it.isLaggingBehindGroup && !it.isExpired }
+        if (lagging.isNotEmpty()) {
+            parts += "отставания: ${lagging.take(2).joinToString(", ") { it.taskTitle }}"
+        }
+        if (parts.isNotEmpty()) {
+            return "$tabName: ${parts.joinToString(", ")}"
+        }
+        if (isRosterTab) {
+            return ""
+        }
+        if (tabSummary.syllabusRowsSummary.isNotEmpty()) {
+            return "$tabName: ${tabSummary.syllabusRowsSummary.take(4).joinToString("; ")}"
+        }
+        val fallbackLines = tabRows.take(12).mapNotNull { rawRow ->
+            val cleaned = VolatileCellFilter.stripVolatileCells(rawRow)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (cleaned.size >= 2) cleaned.take(4).joinToString(": ") else null
+        }.take(4)
+        return if (fallbackLines.isNotEmpty()) "$tabName: ${fallbackLines.joinToString("; ")}" else ""
+    }
+
+    private suspend fun syncExtractedSheetEvents(
+        source: DataSource,
+        events: List<ExtractedSheetEvent>,
+        today: LocalDate,
+    ) {
+        syncExtractedSheetEventsForSourceId(
+            sourceId = source.id,
+            subjectId = source.subjectId,
+            events = events,
+            today = today,
+        )
+    }
+
+    private suspend fun syncExtractedSheetEventsForSourceId(
+        sourceId: String,
+        subjectId: String,
+        events: List<ExtractedSheetEvent>,
+        today: LocalDate,
+    ) {
+        val minEpoch = today.minusDays(3).toEpochDay()
+        val existing = checklistDao.getBySourceId(sourceId)
+        val preservedNonTodoByKey = existing
+            .filter { it.status != "TODO" }
+            .associateBy { "${it.title.lowercase().trim()}|${it.dueEpochDay}" }
+
+        checklistDao.deletePendingBySource(sourceId)
+
+        val deduped = linkedMapOf<String, Pair<ExtractedSheetEvent, Long>>()
+        for (ev in events) {
+            val dueEpoch = ev.dueIsoDate?.let { raw ->
+                runCatching { LocalDate.parse(raw).toEpochDay() }.getOrNull()
+            } ?: continue // Strictly require real dates for auto-extracted events
+            if (dueEpoch < minEpoch) continue
+            val key = "${ev.title.lowercase().trim()}|$dueEpoch"
+            if (!deduped.containsKey(key)) {
+                deduped[key] = ev to dueEpoch
+            }
+        }
+        if (deduped.isEmpty()) return
+
+        val entities = deduped.entries.mapIndexed { idx, (key, pair) ->
+            val (ev, dueEpoch) = pair
+            val preserved = preservedNonTodoByKey[key]
+            ChecklistItemEntity(
+                id = preserved?.id ?: "sheet_${sourceId}_${ContentHasher.sha256(key).take(12)}",
+                subjectId = subjectId,
+                sourceId = sourceId,
+                title = ev.title,
+                kind = ev.kind.name,
+                dueEpochDay = dueEpoch,
+                hasLatePenalty = preserved?.hasLatePenalty ?: false,
+                maxLateWeeks = preserved?.maxLateWeeks,
+                status = preserved?.status ?: "TODO",
+                sortOrder = idx,
+            )
+        }
+        checklistDao.upsertAll(entities)
+    }
+
+    private fun formatCompactNumber(value: Double): String {
+        val rounded = value.toLong()
+        return if (value == rounded.toDouble()) rounded.toString() else String.format("%.1f", value)
+    }
+
+    private fun semanticSummaryFingerprint(summary: CanonicalGradeSummary): String {
+        val normalized = summary.copy(
+            updatedAtEpochMs = 0L,
+            scoreDeltaSinceLastSync = null,
+        )
+        return ContentHasher.sha256(dataJson.encodeToString(normalized))
+    }
+
+    private suspend fun syncLocalPdf(source: DataSource, now: Long): DataSource {
+        val parsed = pdfDocumentParser.parse(source.id, source.title, source.location)
+        materialDigestDao.upsert(
+            parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
+        )
+        return source.copy(
+            contentHash = parsed.contentHash,
+            lastSyncedEpochMs = now,
+            syncStatus = SyncStatus.SYNCED,
+            lastError = null,
+        )
+    }
+
+    private suspend fun syncLocalTextDoc(source: DataSource, now: Long): DataSource {
+        val parsed = textAndDocxParser.parseUri(source.id, source.title, source.location)
+        materialDigestDao.upsert(
+            parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
+        )
+        return source.copy(
+            contentHash = parsed.contentHash,
+            lastSyncedEpochMs = now,
+            syncStatus = SyncStatus.SYNCED,
+            lastError = null,
+        )
+    }
+
+    private suspend fun syncWebOrGit(source: DataSource, now: Long): DataSource {
+        val parsed = webAndGitParser.fetchAndParse(
+            sourceId = source.id,
+            sourceTitle = source.title,
+            rawUrl = source.location,
+            isGitRepo = source.type == SourceType.GIT_REPO,
+        )
+        materialDigestDao.upsert(
+            parsed.index.toEntity(source.subjectId, parsed.compactText, now),
+        )
+        return source.copy(
+            contentHash = parsed.contentHash,
+            lastSyncedEpochMs = now,
+            syncStatus = SyncStatus.SYNCED,
+            lastError = null,
+        )
+    }
+
+    private suspend fun syncPastedNote(source: DataSource, now: Long): DataSource {
+        val cleanText = source.location.trim()
+        val lines = cleanText.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        val ruleKeywords = listOf("порог", "допуск", "автомат", "штраф", "экзам", "балл", "критер", "устн", "%")
+        val rules = lines.filter { line ->
+            val lower = line.lowercase()
+            ruleKeywords.any { lower.contains(it) }
+        }.take(8)
+        val topics = lines.filter { it.length in 4..100 }.take(10)
+
+        val index = CanonicalMaterialIndex(
+            sourceId = source.id,
+            sourceTitle = source.title,
+            docKind = "NOTE",
+            pageCount = 0,
+            topics = topics,
+            rulesExtracted = rules,
+            tocOutline = emptyList(),
+            compactSummary = cleanText.take(650),
+            normalizedBy = "DETERMINISTIC",
+        )
+        materialDigestDao.upsert(index.toEntity(source.subjectId, cleanText.take(4000), now))
+        return source.copy(
+            contentHash = ContentHasher.sha256(cleanText),
+            lastSyncedEpochMs = now,
+            syncStatus = SyncStatus.SYNCED,
+            lastError = null,
+        )
+    }
+
+    private suspend fun syncLinkedMetrics(
+        source: DataSource,
+        fetched: FetchedSheet,
+        mapping: SheetSchemaMapping,
+        summary: CanonicalGradeSummary,
+        extraRowValues: Map<String, String>,
+        profile: StudentProfile,
+        now: Long,
+    ) {
+        val subject = subjectDao.getById(source.subjectId)?.toDomain()
+        val bpSpecsByMetricId = subject?.rules?.blueprint?.autoTrackers
+            .orEmpty()
+            .associateBy { "bp_${source.subjectId}_${it.id}" }
+
+        val linked = metricDao.getBySubject(source.subjectId)
+            .filter { metric ->
+                val spec = bpSpecsByMetricId[metric.id]
+                metric.linkedSourceId == source.id || (spec != null && spec.sourceId == null)
+            }
+            .map { it.toDomain() }
+        if (linked.isEmpty()) return
+
+        val rowValues = linkedMapOf<String, String>().apply {
+            putAll(
+                CanonicalSheetApplier.extractTargetRowValues(
+                    rows = fetched.rows,
+                    mapping = mapping,
+                    userFullName = profile.fullName,
+                    userGroupCode = profile.groupCode,
+                ),
+            )
+            putAll(extraRowValues)
+        }
+
+        val updated = linked.mapNotNull { metric ->
+            val bpSpec = bpSpecsByMetricId[metric.id]
+            if (bpSpec != null) {
+                val evaluated = CanonicalSheetApplier.evaluateAutoTracker(
+                    spec = bpSpec,
+                    primaryRows = fetched.rows,
+                    primaryColors = fetched.cellColors,
+                    primaryMapping = mapping,
+                    secondaryTabs = fetched.secondaryTabs,
+                    userFullName = profile.fullName,
+                    userGroupCode = profile.groupCode,
+                )
+                if (evaluated != null) {
+                    val (num, text) = evaluated
+                    return@mapNotNull metric.copy(
+                        currentNumeric = num ?: metric.currentNumeric,
+                        currentText = text.ifBlank { metric.currentText },
+                        updatedAtEpochMs = now,
+                    )
+                }
+            }
+
+            val colKey = metric.linkedColumnHeader?.trim().orEmpty()
+            if (colKey.isEmpty() || colKey.equals("__TOTAL__", ignoreCase = true)) {
+                val score = summary.studentScore
+                val text = score?.toString() ?: summary.gradeLabel
+                if (score == null && text.isBlank()) return@mapNotNull null
+                metric.copy(
+                    currentNumeric = score ?: metric.currentNumeric,
+                    currentText = text.ifBlank { metric.currentText },
+                    updatedAtEpochMs = now,
+                )
+            } else {
+                val matchedEntry = rowValues.entries.firstOrNull { (hdr, _) ->
+                    hdr.equals(colKey, ignoreCase = true)
+                } ?: rowValues.entries.firstOrNull { (hdr, _) ->
+                    hdr.contains(colKey, ignoreCase = true)
+                }
+                val rawCell = matchedEntry?.value
+                    ?: summary.taskComparisons.firstOrNull { it.taskTitle.equals(colKey, ignoreCase = true) }?.studentRawValue
+                    ?: return@mapNotNull null
+
+                val num = HeuristicSheetSchemaDetector.parseLocaleDouble(rawCell)
+                metric.copy(
+                    currentNumeric = num ?: metric.currentNumeric,
+                    currentText = rawCell.ifBlank { metric.currentText },
+                    updatedAtEpochMs = now,
+                )
+            }
+        }
+        if (updated.isNotEmpty()) {
+            metricDao.upsertAll(updated.map { it.toEntity() })
+            val epochDay = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+            val historyPoints = updated.mapNotNull { m ->
+                val eff = m.effectiveNumeric ?: return@mapNotNull null
+                MetricHistoryEntity(
+                    metricId = m.id,
+                    epochDay = epochDay,
+                    effectiveNumeric = eff,
+                    recordedAtEpochMs = now,
+                )
+            }
+            if (historyPoints.isNotEmpty()) {
+                metricHistoryDao.upsertAll(historyPoints)
+            }
+        }
+    }
+
+    private fun shouldIncludeSecondaryTab(tabName: String, userGroupCode: String): Boolean =
+        Companion.shouldIncludeSecondaryTab(tabName, userGroupCode)
+
+    private suspend fun fetchGoogleSheet(
+        rawUrl: String,
+        selectedTab: String?,
+        userGroupCode: String = "",
+    ): FetchedSheet {
+        val resolved = GoogleSheetsUrlResolver.resolve(rawUrl)
+            ?: error("Некорректная ссылка на Google Таблицу")
+
+        val xlsxBytes: ByteArray? = resolved.xlsxUrl?.let { xlsxUrl ->
+            runCatching {
+                val resp = httpClient.get(xlsxUrl) {
+                    header("User-Agent", "OmniTerm/1.0")
+                }
+                if (resp.status.isSuccess()) {
+                    val bytes = resp.bodyAsBytes()
+                    if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+                        bytes
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+
+        // 1) Explicit tab selected by name + XLSX available -> parse primary + secondary tabs at once
+        if (xlsxBytes != null && !selectedTab.isNullOrBlank()) {
+            val multi = PureKotlinXlsxParser.parseWithSecondaryTabs(
+                xlsxBytes = xlsxBytes,
+                preferredTabName = selectedTab,
+                maxSecondaryTabs = 8,
+            ) { shouldIncludeSecondaryTab(it, userGroupCode) }
+            val wb = multi.primary
+            return FetchedSheet(
+                rows = wb.rows,
+                cellColors = wb.cellColors,
+                availableTabs = wb.tabNames,
+                selectedTab = wb.selectedTab,
+                contentHash = hashSheetGrid(wb.rows, wb.cellColors, multi.secondaryTabs),
+                secondaryTabs = multi.secondaryTabs,
+                sampleFormulasByCol = wb.sampleFormulasByCol,
+            )
+        }
+
+        // 2) URL includes explicit ?gid=... and XLSX is available -> resolve exact matching tab inside XLSX
+        // so we preserve BOTH the targeted tab AND full RGB background colors + secondary tabs!
+        if (xlsxBytes != null && resolved.requestedGid != null) {
+            val probeWb = PureKotlinXlsxParser.parse(xlsxBytes, preferredTabName = null)
+            val gidMatchedTab = probeWb.sheetIdsByName.entries
+                .firstOrNull { (_, sheetId) -> sheetId == resolved.requestedGid }?.key
+
+            if (gidMatchedTab != null) {
+                val multi = PureKotlinXlsxParser.parseWithSecondaryTabs(
+                    xlsxBytes = xlsxBytes,
+                    preferredTabName = gidMatchedTab,
+                    maxSecondaryTabs = 8,
+                ) { shouldIncludeSecondaryTab(it, userGroupCode) }
+                val wb = multi.primary
+                return FetchedSheet(
+                    rows = wb.rows,
+                    cellColors = wb.cellColors,
+                    availableTabs = wb.tabNames,
+                    selectedTab = wb.selectedTab,
+                    contentHash = hashSheetGrid(wb.rows, wb.cellColors, multi.secondaryTabs),
+                    secondaryTabs = multi.secondaryTabs,
+                    sampleFormulasByCol = wb.sampleFormulasByCol,
+                )
+            }
+
+            // Google Sheet gid values don't always equal sequential sheetId; match via CSV top rows
+            val csvRows = runCatching {
+                val resp = httpClient.get(resolved.csvUrl) { header("User-Agent", "OmniTerm/1.0") }
+                if (resp.status.isSuccess()) Rfc4180CsvParser.parse(resp.bodyAsText()) else null
+            }.getOrNull()
+
+            if (csvRows != null) {
+                val csvSig = rowSignature(csvRows)
+                for (tabName in probeWb.tabNames) {
+                    val candidateWb = PureKotlinXlsxParser.parse(xlsxBytes, preferredTabName = tabName)
+                    if (rowSignature(candidateWb.rows) == csvSig) {
+                        val multi = PureKotlinXlsxParser.parseWithSecondaryTabs(
+                            xlsxBytes = xlsxBytes,
+                            preferredTabName = tabName,
+                            maxSecondaryTabs = 8,
+                        ) { shouldIncludeSecondaryTab(it, userGroupCode) }
+                        val wb = multi.primary
+                        return FetchedSheet(
+                            rows = wb.rows,
+                            cellColors = wb.cellColors,
+                            availableTabs = wb.tabNames,
+                            selectedTab = wb.selectedTab,
+                            contentHash = hashSheetGrid(wb.rows, wb.cellColors, multi.secondaryTabs),
+                            secondaryTabs = multi.secondaryTabs,
+                            sampleFormulasByCol = wb.sampleFormulasByCol,
+                        )
+                    }
+                }
+                // Fallback to CSV rows if tab match failed, preserving available tab list
+                return FetchedSheet(
+                    rows = csvRows,
+                    cellColors = emptyList(),
+                    availableTabs = probeWb.tabNames,
+                    selectedTab = selectedTab,
+                    contentHash = hashSheetGrid(csvRows, emptyList()),
+                )
+            }
+        }
+
+        // 3) Standard XLSX without gid or multi-tab workbook
+        if (xlsxBytes != null) {
+            val multi = PureKotlinXlsxParser.parseWithSecondaryTabs(
+                xlsxBytes = xlsxBytes,
+                preferredTabName = null,
+                maxSecondaryTabs = 8,
+            ) { shouldIncludeSecondaryTab(it, userGroupCode) }
+            val wb = multi.primary
+            return FetchedSheet(
+                rows = wb.rows,
+                cellColors = wb.cellColors,
+                availableTabs = wb.tabNames,
+                selectedTab = wb.selectedTab,
+                contentHash = hashSheetGrid(wb.rows, wb.cellColors, multi.secondaryTabs),
+                secondaryTabs = multi.secondaryTabs,
+                sampleFormulasByCol = wb.sampleFormulasByCol,
+            )
+        }
+
+        // 4) Published pubhtml fallback (CSV only)
+        val resp = httpClient.get(resolved.csvUrl) {
+            header("User-Agent", "OmniTerm/1.0")
+        }
+        if (!resp.status.isSuccess()) {
+            error("HTTP ${resp.status.value} при загрузке таблицы (проверьте доступ «по ссылке»)")
+        }
+        val csvRows = Rfc4180CsvParser.parse(resp.bodyAsText())
+        return FetchedSheet(
+            rows = csvRows,
+            cellColors = emptyList(),
+            availableTabs = emptyList(),
+            selectedTab = selectedTab,
+            contentHash = hashSheetGrid(csvRows, emptyList()),
+        )
+    }
+
+    private fun hashSheetGrid(
+        rows: List<List<String>>,
+        colors: List<List<String?>>,
+        secondaryTabs: Map<String, Pair<List<List<String>>, List<List<String?>>>> = emptyMap(),
+    ): String {
+        val normalized = buildString {
+            rows.forEachIndexed { rIdx, row ->
+                val stripped = VolatileCellFilter.stripVolatileCells(row)
+                append(stripped.joinToString("|"))
+                val rowColors = colors.getOrNull(rIdx)
+                if (!rowColors.isNullOrEmpty()) {
+                    append("#")
+                    append(rowColors.joinToString(",") { it.orEmpty() })
+                }
+                append('\n')
+            }
+            secondaryTabs.forEach { (tabName, pair) ->
+                append("TAB:").append(tabName).append('\n')
+                pair.first.forEach { row ->
+                    append(VolatileCellFilter.stripVolatileCells(row).joinToString("|")).append('\n')
+                }
+            }
+        }
+        return ContentHasher.sha256(normalized)
+    }
+
+    companion object {
+        private val googleSheetUrlRegex = Regex("""https?://docs\.google\.com/spreadsheets/[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        private val tabGroupRegex = Regex("""\b[A-ZА-ЯЁ]{1,4}[-]?\d{3,5}[a-zа-яё]?\b""", RegexOption.IGNORE_CASE)
+        private val tabTwoDigitRangeRegex = Regex("""\b(\d{2})\s*[-–]\s*(\d{2})\b""")
+        private val standaloneTwoDigitTabRegex = Regex("""^\d{2}(?:\s+.*)?$|^(?:гр\.?|gr\.?|group|form)\s*\d{2}\b""", RegexOption.IGNORE_CASE)
+        private val twoDigitExtractRegex = Regex("""\b(\d{2})\b""")
+
+        internal fun shouldIncludeSecondaryTab(tabName: String, userGroupCode: String): Boolean {
+            val cleanTab = tabName.trim()
+            if (cleanTab.isEmpty()) return false
+            if (cleanTab.startsWith("_") || cleanTab.equals("template", ignoreCase = true)) return false
+            if (userGroupCode.isBlank()) return true
+
+            val groupMatches = tabGroupRegex.findAll(cleanTab).map { it.value }.toList()
+            if (groupMatches.isNotEmpty()) {
+                return groupMatches.any { FuzzyNameMatcher.groupsMatch(it, userGroupCode) }
+            }
+
+            val userTwoDigits = Regex("""(\d{2})$""").find(userGroupCode.trim())?.groupValues?.get(1)?.toIntOrNull()
+                ?: return true
+
+            val rangeMatches = tabTwoDigitRangeRegex.findAll(cleanTab)
+                .mapNotNull { m ->
+                    val lo = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                    val hi = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+                    if (lo in 10..69 && hi in lo..69 && (hi - lo) <= 15) lo..hi else null
+                }
+                .toList()
+            if (rangeMatches.isNotEmpty()) {
+                return rangeMatches.any { range -> userTwoDigits in range }
+            }
+
+            if (standaloneTwoDigitTabRegex.containsMatchIn(cleanTab)) {
+                val nums = twoDigitExtractRegex.findAll(cleanTab)
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                    .filter { it in 10..69 }
+                    .toList()
+                if (nums.isNotEmpty()) {
+                    return userTwoDigits in nums
+                }
+            }
+            return true
+        }
+    }
+
+    private fun encodeImageAttachmentToBase64Jpeg(uri: Uri): String? {
+        return runCatching {
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, boundsOpts)
+            }
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1280) {
+                sampleSize *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bmp = context.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return@runCatching null
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, out)
+            bmp.recycle()
+            android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    private fun encodeAudioAttachment(
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+    ): io.github.deedtm.omniterm.data.ai.LlmAudioInput? {
+        return runCatching {
+            val bytes = when (uri.scheme) {
+                "file" -> uri.path?.let { java.io.File(it).takeIf { f -> f.exists() }?.readBytes() }
+                else -> context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } ?: return@runCatching null
+            if (bytes.isEmpty() || bytes.size > 6 * 1024 * 1024) return@runCatching null
+            val lowName = displayName.lowercase()
+            val lowMime = mimeType.lowercase()
+            val format = when {
+                lowName.endsWith(".wav") || lowMime.contains("wav") -> "wav"
+                lowName.endsWith(".mp3") || lowMime.contains("mpeg") -> "mp3"
+                lowName.endsWith(".ogg") || lowName.endsWith(".opus") || lowMime.contains("ogg") -> "ogg"
+                lowName.endsWith(".m4a") || lowMime.contains("mp4") || lowMime.contains("aac") -> "m4a"
+                else -> "wav"
+            }
+            io.github.deedtm.omniterm.data.ai.LlmAudioInput(
+                base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
+                format = format,
+                fileName = displayName.ifBlank { "voice.$format" },
+            )
+        }.getOrNull()
+    }
+
+    private fun summarizeLocalSheetRows(
+        title: String,
+        tabName: String,
+        rows: List<List<String>>,
+        cellColors: List<List<String?>>,
+        profile: StudentProfile,
+        now: Long,
+    ): Pair<OneOffSheetExtract, String> {
+        val mapping = HeuristicSheetSchemaDetector.detect(rows, profile.fullName, profile.groupCode)
+        val summary = CanonicalSheetApplier.apply(
+            sourceId = "local_${ContentHasher.sha256(title).take(8)}",
+            sourceTitle = tabName,
+            rows = rows,
+            mapping = mapping,
+            userFullName = profile.fullName,
+            userGroupCode = profile.groupCode,
+            previousScore = null,
+            nowEpochMs = now,
+            cellColors = cellColors,
+        )
+        val scoreStr = summary.studentScore?.let {
+            val maxPart = summary.maxScore?.let { m -> "/${formatCompactNumber(m)}" } ?: ""
+            "${formatCompactNumber(it)}$maxPart"
+        }.orEmpty()
+        val medStr = summary.groupMedian?.let { formatCompactNumber(it) }.orEmpty()
+        val pctStr = summary.studentPercentile?.let { "${(it * 100f).toInt()}%" }.orEmpty()
+        val compact = buildList {
+            if (scoreStr.isNotEmpty()) add("балл=$scoreStr")
+            if (summary.gradeLabel.isNotBlank()) add("оценка=${summary.gradeLabel}")
+            if (summary.admissionStatus.isNotBlank()) add("статус=${summary.admissionStatus}")
+            if (medStr.isNotEmpty()) add("мед=$medStr")
+            if (pctStr.isNotEmpty()) add("перц=$pctStr")
+        }.joinToString(", ").ifBlank { "строк: ${rows.size}" }
+
+        // Also include a compact preview of top rows in case it's a schedule table rather than a gradebook
+        val previewText = rows.take(25).mapNotNull { row ->
+            val joined = row.take(8).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" | ")
+            joined.takeIf { it.isNotBlank() }
+        }.joinToString("\n").take(2_500)
+
+        return OneOffSheetExtract(
+            url = "local://$title",
+            tabName = tabName,
+            studentFound = summary.matchedStudentDisplay.isNotBlank(),
+            scoreText = scoreStr,
+            gradeLabel = summary.gradeLabel,
+            groupMedianText = medStr,
+            percentileText = pctStr,
+            compactSummary = compact,
+        ) to previewText
+    }
+
+    private fun rowSignature(rows: List<List<String>>): String {
+        return rows.take(4)
+            .map(VolatileCellFilter::stripVolatileCells)
+            .joinToString("\n") { row ->
+                row.take(8).joinToString("|") { it.trim() }
+            }
+    }
+}

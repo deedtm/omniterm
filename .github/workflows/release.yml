@@ -1,0 +1,108 @@
+name: Release APK & AAB
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version name (e.g. 0.5-alpha or 0.5.1-alpha)'
+        required: true
+        default: '0.5-alpha'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Unit Tests
+        run: ./gradlew :core:test :domain:test testDebugUnitTest --no-daemon
+
+      - name: Resolve version name & keystore
+        id: meta
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VER="${{ github.event.inputs.version_name }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "OMNITERM_VERSION_NAME=$VER" >> "$GITHUB_ENV"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "release_title=v${VER}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/release.jks"
+            echo "OMNITERM_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No KEYSTORE_BASE64 secret configured; release artifacts will use debug signing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APKs (per ABI)
+        env:
+          OMNITERM_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          OMNITERM_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          OMNITERM_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Build Release AAB
+        env:
+          OMNITERM_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          OMNITERM_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          OMNITERM_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew bundleRelease --no-daemon
+
+      - name: Package Release Assets
+        run: |
+          mkdir -p release-assets
+          for apk in app/build/outputs/apk/release/*.apk; do
+            base="$(basename "$apk" .apk)"
+            abi="${base#app-}"
+            abi="${abi%-release}"
+            cp "$apk" "release-assets/OmniTerm-${{ steps.meta.outputs.version }}-${abi}.apk"
+          done
+          cp app/build/outputs/bundle/release/*.aab "release-assets/OmniTerm-${{ steps.meta.outputs.version }}.aab"
+
+      - name: Extract Release Changelog
+        run: |
+          TAG="v${{ steps.meta.outputs.version }}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="## [${TAG}]" '
+              index($0, tag) == 1 { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+          fi
+          if [ ! -s release-notes.md ]; then
+            echo "Релиз ${TAG}" > release-notes.md
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
+          name: ${{ steps.meta.outputs.release_title }}
+          body_path: release-notes.md
+          prerelease: false
+          generate_release_notes: false
+          files: |
+            release-assets/*.apk
+            release-assets/*.aab

@@ -1,0 +1,200 @@
+package io.github.deedtm.omniterm.data.local.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SubjectDao {
+    @Query("SELECT * FROM subjects WHERE (:includeArchived = 1 OR archived = 0) ORDER BY name ASC")
+    fun observeSubjects(includeArchived: Boolean): Flow<List<SubjectEntity>>
+
+    @Query("SELECT * FROM subjects WHERE id = :id")
+    fun observeSubject(id: String): Flow<SubjectEntity?>
+
+    @Query("SELECT * FROM subjects WHERE id = :id")
+    suspend fun getById(id: String): SubjectEntity?
+
+    @Query("SELECT * FROM subjects WHERE archived = 0 ORDER BY name ASC")
+    suspend fun getActiveSubjects(): List<SubjectEntity>
+
+    @Upsert
+    suspend fun upsert(entity: SubjectEntity)
+
+    @Query("DELETE FROM subjects WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface DataSourceDao {
+    @Query("SELECT * FROM data_sources WHERE subjectId = :subjectId ORDER BY title ASC")
+    fun observeBySubject(subjectId: String): Flow<List<DataSourceEntity>>
+
+    @Query("SELECT * FROM data_sources ORDER BY title ASC")
+    fun observeAll(): Flow<List<DataSourceEntity>>
+
+    @Query("SELECT * FROM data_sources WHERE id = :id")
+    suspend fun getById(id: String): DataSourceEntity?
+
+    @Upsert
+    suspend fun upsert(entity: DataSourceEntity)
+
+    @Query("DELETE FROM data_sources WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface GradeSnapshotDao {
+    @Query("SELECT * FROM grade_snapshots WHERE subjectId = :subjectId")
+    fun observeBySubject(subjectId: String): Flow<List<GradeSnapshotEntity>>
+
+    @Query("SELECT * FROM grade_snapshots")
+    fun observeAll(): Flow<List<GradeSnapshotEntity>>
+
+    @Query("SELECT * FROM grade_snapshots WHERE sourceId = :sourceId")
+    suspend fun getBySourceId(sourceId: String): GradeSnapshotEntity?
+
+    @Upsert
+    suspend fun upsert(entity: GradeSnapshotEntity)
+}
+
+@Dao
+interface MaterialDigestDao {
+    @Query("SELECT * FROM material_digests WHERE subjectId = :subjectId")
+    fun observeBySubject(subjectId: String): Flow<List<MaterialDigestEntity>>
+
+    @Query("SELECT * FROM material_digests")
+    fun observeAll(): Flow<List<MaterialDigestEntity>>
+
+    @Query("SELECT * FROM material_digests WHERE sourceId = :sourceId")
+    suspend fun getBySourceId(sourceId: String): MaterialDigestEntity?
+
+    @Upsert
+    suspend fun upsert(entity: MaterialDigestEntity)
+}
+
+@Dao
+interface ChecklistDao {
+    @Query("SELECT * FROM checklist_items WHERE subjectId = :subjectId ORDER BY sortOrder ASC, title ASC")
+    fun observeBySubject(subjectId: String): Flow<List<ChecklistItemEntity>>
+
+    @Query("SELECT * FROM checklist_items ORDER BY sortOrder ASC, title ASC")
+    fun observeAll(): Flow<List<ChecklistItemEntity>>
+
+    @Upsert
+    suspend fun upsertAll(items: List<ChecklistItemEntity>)
+
+    @Query("UPDATE checklist_items SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String)
+
+    @Query("DELETE FROM checklist_items WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM checklist_items WHERE sourceId = :sourceId AND status = 'TODO'")
+    suspend fun deletePendingBySource(sourceId: String)
+
+    @Query("DELETE FROM checklist_items WHERE subjectId = :subjectId AND sourceId IS NOT NULL AND dueEpochDay IS NULL AND status = 'TODO'")
+    suspend fun deleteUndatedAutoImportedBySubject(subjectId: String)
+
+    @Query("SELECT * FROM checklist_items WHERE sourceId = :sourceId")
+    suspend fun getBySourceId(sourceId: String): List<ChecklistItemEntity>
+}
+
+@Dao
+interface AiStudyPlanDao {
+    @Query("SELECT * FROM ai_study_plans ORDER BY generatedAtEpochMs DESC LIMIT 1")
+    fun observeLatest(): Flow<AiStudyPlanEntity?>
+
+    @Query("SELECT * FROM ai_study_plans ORDER BY generatedAtEpochMs DESC LIMIT 25")
+    fun observeHistory(): Flow<List<AiStudyPlanEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: AiStudyPlanEntity)
+}
+
+@Dao
+interface TokenUsageDao {
+    @Query("SELECT * FROM token_usage ORDER BY timestampEpochMs DESC")
+    fun observeAll(): Flow<List<TokenUsageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: TokenUsageEntity)
+}
+
+@Dao
+interface SubjectMetricDao {
+    @Query("SELECT * FROM subject_metrics WHERE subjectId = :subjectId ORDER BY isHardBarrier DESC, title ASC")
+    fun observeBySubject(subjectId: String): Flow<List<SubjectMetricEntity>>
+
+    @Query("SELECT * FROM subject_metrics ORDER BY isHardBarrier DESC, title ASC")
+    fun observeAll(): Flow<List<SubjectMetricEntity>>
+
+    @Query("SELECT * FROM subject_metrics WHERE subjectId = :subjectId")
+    suspend fun getBySubject(subjectId: String): List<SubjectMetricEntity>
+
+    @Upsert
+    suspend fun upsert(entity: SubjectMetricEntity)
+
+    @Upsert
+    suspend fun upsertAll(entities: List<SubjectMetricEntity>)
+
+    @Query("DELETE FROM subject_metrics WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface MetricHistoryDao {
+    @Query("SELECT * FROM metric_history WHERE metricId = :metricId ORDER BY epochDay ASC")
+    fun observeByMetric(metricId: String): Flow<List<MetricHistoryEntity>>
+
+    @Query("SELECT * FROM metric_history ORDER BY epochDay ASC")
+    fun observeAll(): Flow<List<MetricHistoryEntity>>
+
+    @Upsert
+    suspend fun upsert(entity: MetricHistoryEntity)
+
+    @Upsert
+    suspend fun upsertAll(entities: List<MetricHistoryEntity>)
+}
+
+@Dao
+interface DiagnosticLogDao {
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestampEpochMs DESC LIMIT 200")
+    fun observeLatest(): Flow<List<DiagnosticLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: DiagnosticLogEntity)
+
+    @Query(
+        "DELETE FROM diagnostic_logs WHERE id NOT IN " +
+            "(SELECT id FROM diagnostic_logs ORDER BY timestampEpochMs DESC LIMIT 200)",
+    )
+    suspend fun trimExcess()
+
+    @Query("DELETE FROM diagnostic_logs")
+    suspend fun clearAll()
+}
+
+@Dao
+interface StudyInfoNoteDao {
+    @Query("SELECT * FROM study_info_notes ORDER BY pinned DESC, createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<StudyInfoNoteEntity>>
+
+    @Query("SELECT * FROM study_info_notes")
+    suspend fun getAllOnce(): List<StudyInfoNoteEntity>
+
+    @Upsert
+    suspend fun upsert(entity: StudyInfoNoteEntity)
+
+    @Upsert
+    suspend fun upsertAll(entities: List<StudyInfoNoteEntity>)
+
+    @Query("UPDATE study_info_notes SET pinned = :pinned WHERE id = :id")
+    suspend fun updatePinned(id: String, pinned: Boolean)
+
+    @Query("DELETE FROM study_info_notes WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
