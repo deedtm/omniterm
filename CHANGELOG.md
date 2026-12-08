@@ -3,6 +3,21 @@
 Все заметные изменения OmniTerm фиксируются в этом файле.
 Нумерация релизов: `v<major>.<minor>-<greek>` (например `v0.5-alpha`, `v0.6-beta`) и `v<major>.<minor>.<patch>-<greek>` для мелких фиксов (например `v0.5.1-alpha`).
 
+## [v0.6-beta] — 2026-12-09
+
+Первый кроссплатформенный релиз OmniTerm с поддержкой **iOS (`.ipa`)** на базе Kotlin Multiplatform и нативного SwiftUI.
+
+### Новое (iOS — `.ipa`)
+- **Нативное iOS-приложение (iOS 17.0+ и iOS 26 Liquid Glass):** написано на SwiftUI 6 в стиле Apple HIG с поддержкой нативного iOS 26 Liquid Glass (`.glassEffect`, `.buttonStyle(.glassProminent)`) и мягким fallback на `.ultraThinMaterial` для iOS 17–18.
+- **Общее KMP-ядро (`:core`, `:domain`, `:data`, `:shared`):** Room KMP (`BundledSQLiteDriver`), DataStore KMP, Ksoup, Ktor Darwin, собственный потоковый парсер OOXML/ZIP/XML (`.xlsx`, `.docx`), нативный `PDFKit` и аппаратный **Apple Keychain** для хранения API-ключей и ключа БД TDLib.
+- **Telegram TDLib (read-only) на iOS:** полноценное сканирование учебной папки, топиков форумов и цепочек reply администраторов/преподавателей строго в режиме только чтения.
+- **Голосовой и мультимодальный «Вброс» на iOS:** диктовка через `SFSpeechRecognizer`, импорт фото (`PhotosPicker`) и локальных документов (PDF/DOCX/TXT/HTML) в песочницу приложения.
+- **Автопроверка обновлений `.ipa`:** приложение на iOS проверяет свежие релизы GitHub и предлагает ссылку на актуальный `.ipa` (установка через AltStore / SideStore / TrollStore / Sideloadly).
+
+### Улучшения и надёжность (Android & iOS)
+- **Усиление безопасности и стабильности (по итогам комплексного ревью):** потокобезопасная генерация ключа БД TDLib (`fail-closed`), автоматическая очистка устаревших секретов в Keychain, защита ZIP/XLSX парсера от zip-бомб и переполнения, исключение локальной БД и кэша TDLib из резервных копий iCloud.
+- **CI/CD на `macos-26` + `ubuntu-latest`:** автоматическая параллельная сборка per-ABI Android APK/AAB и unsigned iOS `.ipa`, а также ручной workflow `iOS Simulator Preview` (скриншоты + `.app.zip` для тестирования в браузере через Appetize.io).
+
 ## [v0.5-alpha] — 2026-12-08
 
 Первый публичный релиз OmniTerm (Material 3 Expressive).

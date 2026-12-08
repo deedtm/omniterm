@@ -448,7 +448,7 @@ class IosPlatformEnvironment : PlatformEnvironment {
     override val currentAppVersion: String
         get() = (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
             ?.takeIf { it.isNotBlank() }
-            ?: "0.5-alpha"
+            ?: "0.6-beta"
 
     override val platformPackageExtension: String = ".ipa"
 
