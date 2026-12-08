@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 @preconcurrency import OmniTermShared
+
+// Immutable Kotlin data classes bridged from KMP via Objective-C
+extension InboxAttachment: @retroactive @unchecked Sendable {}
+extension InboxProposal: @retroactive @unchecked Sendable {}
 import UserNotifications
 
 extension IosAppBridge: @unchecked @retroactive Sendable {}

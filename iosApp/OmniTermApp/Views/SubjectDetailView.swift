@@ -275,24 +275,18 @@ struct SubjectDetailView: View {
             }
         }
         .task(id: subject.id) {
-            let subjectId = subject.id
-            let bridge = store.bridge
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { @MainActor in
-                    for await list in bridge.observeSources(subjectId: subjectId) {
-                        self.sources = list
-                    }
-                }
-                group.addTask { @MainActor in
-                    for await list in bridge.observeChecklist(subjectId: subjectId) {
-                        self.checklist = list
-                    }
-                }
-                group.addTask { @MainActor in
-                    for await list in bridge.observeGradeSummaries(subjectId: subjectId) {
-                        self.gradeSummaries = list
-                    }
-                }
+            for await list in store.bridge.observeSources(subjectId: subject.id) {
+                sources = list
+            }
+        }
+        .task(id: subject.id) {
+            for await list in store.bridge.observeChecklist(subjectId: subject.id) {
+                checklist = list
+            }
+        }
+        .task(id: subject.id) {
+            for await list in store.bridge.observeGradeSummaries(subjectId: subject.id) {
+                gradeSummaries = list
             }
         }
         .sheet(isPresented: $showEditSheet) {
