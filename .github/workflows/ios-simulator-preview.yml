@@ -1,0 +1,115 @@
+name: iOS Simulator Preview (Appetize + Screenshots)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios-simulator-preview:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-2.3.20
+
+      - name: Build OmniTermShared XCFramework (iosSimulatorArm64)
+        run: ./gradlew :shared:assembleOmniTermSharedReleaseXCFramework -Pomniterm.iosSimulatorOnly=true --build-cache --no-daemon
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Build iOS Simulator App (.app)
+        working-directory: iosApp
+        run: |
+          xcodebuild \
+            -project OmniTerm.xcodeproj \
+            -scheme OmniTerm \
+            -sdk iphonesimulator \
+            -arch arm64 \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
+            build
+
+      - name: Package Appetize.io Simulator Zip
+        working-directory: iosApp
+        run: |
+          (cd build/Release-iphonesimulator && zip -qry ../OmniTerm-simulator-arm64.app.zip OmniTerm.app)
+          ls -lh build/OmniTerm-simulator-arm64.app.zip
+
+      - name: Boot iOS Simulator, Launch App & Capture Screenshots
+        working-directory: iosApp
+        run: |
+          mkdir -p build/preview
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          for runtime, devs in sorted(data.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ')
+          if [ -z "$UDID" ]; then
+            echo "No available iPhone Simulator found"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+          xcrun simctl install "$UDID" build/Release-iphonesimulator/OmniTerm.app
+          xcrun simctl ui "$UDID" appearance light
+          LAUNCH_OUT=$(xcrun simctl launch "$UDID" io.github.deedtm.omniterm)
+          echo "$LAUNCH_OUT"
+          PID=$(echo "$LAUNCH_OUT" | awk '{print $2}')
+
+          sleep 6
+          xcrun simctl io "$UDID" screenshot build/preview/01-launch-light.png
+
+          xcrun simctl ui "$UDID" appearance dark
+          sleep 2
+          xcrun simctl io "$UDID" screenshot build/preview/02-launch-dark.png
+
+          if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+            echo "APP_ALIVE=true (PID $PID)" | tee build/preview/launch-status.txt
+          else
+            echo "APP_CRASHED (PID=$PID exited early)" | tee build/preview/launch-status.txt
+            cp ~/Library/Logs/DiagnosticReports/*OmniTerm* build/preview/ 2>/dev/null || true
+            exit 1
+          fi
+
+      - name: Upload Appetize.io Simulator App Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: omniterm-ios-simulator-appetize-zip
+          path: iosApp/build/OmniTerm-simulator-arm64.app.zip
+
+      - name: Upload Simulator Screenshots & Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omniterm-ios-simulator-screenshots
+          path: iosApp/build/preview/*

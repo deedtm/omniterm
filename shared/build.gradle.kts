@@ -9,11 +9,12 @@ kotlin {
     val xcframeworkName = "OmniTermShared"
     val xcf = XCFramework(xcframeworkName)
     val iosDeviceOnly = providers.gradleProperty("omniterm.iosDeviceOnly").orNull == "true"
+    val iosSimulatorOnly = providers.gradleProperty("omniterm.iosSimulatorOnly").orNull == "true"
 
-    val iosTargets = if (iosDeviceOnly) {
-        listOf(iosArm64())
-    } else {
-        listOf(iosArm64(), iosSimulatorArm64())
+    val iosTargets = when {
+        iosDeviceOnly -> listOf(iosArm64())
+        iosSimulatorOnly -> listOf(iosSimulatorArm64())
+        else -> listOf(iosArm64(), iosSimulatorArm64())
     }
 
     iosTargets.forEach { target ->
