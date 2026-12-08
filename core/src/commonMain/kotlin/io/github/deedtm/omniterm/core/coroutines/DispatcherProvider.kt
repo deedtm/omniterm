@@ -12,8 +12,10 @@ interface DispatcherProvider {
     val main: CoroutineDispatcher
 }
 
+internal expect val platformIoDispatcher: CoroutineDispatcher
+
 class DefaultDispatcherProvider : DispatcherProvider {
-    override val io: CoroutineDispatcher = Dispatchers.IO
+    override val io: CoroutineDispatcher = platformIoDispatcher
     override val default: CoroutineDispatcher = Dispatchers.Default
     override val main: CoroutineDispatcher = Dispatchers.Main
 }
