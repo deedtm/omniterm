@@ -491,6 +491,15 @@ class IosPlatformEnvironment : PlatformEnvironment {
         // SwiftUI copies imported documents into app sandbox Documents/Imports/ before passing file:// URL
     }
 
+    override fun deleteLocalSourceCopyIfOwned(uriString: String) {
+        val url = resolveAllowedSandboxFileUrl(uriString) ?: return
+        val path = url.path ?: return
+        val importsPrefix = canonicalDirPrefix("${documentsPath()}/Imports")
+        if (path.startsWith(importsPrefix)) {
+            runCatching { fileManager.removeItemAtPath(path, error = null) }
+        }
+    }
+
     override fun readBytesFromUri(uriString: String): ByteArray? {
         val url = resolveAllowedSandboxFileUrl(uriString) ?: return null
         val path = url.path ?: return null

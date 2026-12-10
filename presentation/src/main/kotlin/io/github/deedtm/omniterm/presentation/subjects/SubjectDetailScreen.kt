@@ -1,6 +1,7 @@
 package io.github.deedtm.omniterm.presentation.subjects
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -143,6 +144,12 @@ fun SubjectDetailScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
             val name = resolveDisplayName(context, uri) ?: "document"
             viewModel.attachLocalFile(uri.toString(), name)
         }

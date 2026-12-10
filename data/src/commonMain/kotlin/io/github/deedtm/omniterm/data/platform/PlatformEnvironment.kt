@@ -27,6 +27,8 @@ interface PlatformEnvironment {
     fun clearTdLibDirectories()
 
     fun persistReadPermission(uriString: String)
+    fun persistLocalSourceCopy(uriString: String, displayName: String): String = uriString
+    fun deleteLocalSourceCopyIfOwned(uriString: String) {}
     fun readBytesFromUri(uriString: String): ByteArray?
     fun readTextFromUri(uriString: String): String?
     fun encodeImageAttachmentToBase64Jpeg(uriString: String): String?

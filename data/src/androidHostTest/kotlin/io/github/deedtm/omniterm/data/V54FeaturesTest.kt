@@ -233,4 +233,34 @@ class V54FeaturesTest {
         assertEquals("arm64-v8a", info.matchedAbi)
         assertEquals("https://example.com/arm64.apk", info.apkDownloadUrl)
     }
+
+    @Test
+    fun `isLocalFileAccessError detects MediaDocumentsProvider Permission Denial and ignores unrelated errors`() {
+        val safError = SecurityException(
+            "Permission Denial: opening provider com.android.providers.media.MediaDocumentsProvider " +
+                "from ProcessRecord{abc123} requires that you obtain access using ACTION_OPEN_DOCUMENT or related APIs",
+        )
+        assertTrue(io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl.isLocalFileAccessError(safError))
+        assertTrue(
+            io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl.isLocalFileAccessError(
+                IllegalStateException("Не удалось открыть PDF-файл"),
+            ),
+        )
+        assertTrue(
+            io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl.isLocalFileAccessError(
+                RuntimeException("wrapped", java.io.FileNotFoundException("missing")),
+            ),
+        )
+        assertFalse(
+            io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl.isLocalFileAccessError(
+                IllegalArgumentException("Corrupt PDF header"),
+            ),
+        )
+
+        val sanitized = io.github.deedtm.omniterm.data.platform.AndroidPlatformEnvironment
+            .sanitizeAttachedFileName("../../dir/Algebra-Notes (1).pdf")
+        assertEquals("Algebra-Notes__1_.pdf", sanitized)
+        assertFalse(sanitized.contains(".."))
+        assertFalse(sanitized.contains("/"))
+    }
 }

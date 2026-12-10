@@ -141,7 +141,11 @@ class SourceRepositoryImpl(
     }
 
     override suspend fun deleteSource(sourceId: String) {
+        val existing = dataSourceDao.getById(sourceId)?.toDomain()
         dataSourceDao.deleteById(sourceId)
+        if (existing != null && (existing.type == SourceType.LOCAL_PDF || existing.type == SourceType.LOCAL_DOCUMENT)) {
+            platform.deleteLocalSourceCopyIfOwned(existing.location)
+        }
     }
 
     override fun observeGradeSummaries(subjectId: String): Flow<List<CanonicalGradeSummary>> =
@@ -1390,7 +1394,7 @@ class SourceRepositoryImpl(
         typeHint: SourceType?,
     ): AppResult<DataSource> = withContext(dispatchers.io) {
         runCatching {
-            platform.persistReadPermission(uriString)
+            val durableLocation = platform.persistLocalSourceCopy(uriString, displayName)
             val inferredType = typeHint ?: if (displayName.endsWith(".pdf", ignoreCase = true)) {
                 SourceType.LOCAL_PDF
             } else {
@@ -1401,7 +1405,7 @@ class SourceRepositoryImpl(
                 subjectId = subjectId,
                 title = displayName.ifBlank { "Локальный файл" },
                 type = inferredType,
-                location = uriString,
+                location = durableLocation,
                 syncStatus = SyncStatus.NEVER_SYNCED,
             )
             dataSourceDao.upsert(source.toEntity())
@@ -1903,28 +1907,72 @@ class SourceRepositoryImpl(
     }
 
     private suspend fun syncLocalPdf(source: DataSource, now: Long): DataSource {
-        val parsed = pdfDocumentParser.parse(source.id, source.title, source.location)
-        materialDigestDao.upsert(
-            parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
-        )
-        return source.copy(
-            contentHash = parsed.contentHash,
-            lastSyncedEpochMs = now,
-            syncStatus = SyncStatus.SYNCED,
-            lastError = null,
-        )
+        val effectiveLocation = migrateLegacyLocalLocationIfPossible(source)
+        return try {
+            val parsed = pdfDocumentParser.parse(source.id, source.title, effectiveLocation)
+            materialDigestDao.upsert(
+                parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
+            )
+            source.copy(
+                location = effectiveLocation,
+                contentHash = parsed.contentHash,
+                lastSyncedEpochMs = now,
+                syncStatus = SyncStatus.SYNCED,
+                lastError = null,
+            )
+        } catch (ex: Exception) {
+            handleLocalFileSyncFailure(source, effectiveLocation, now, ex)
+        }
     }
 
     private suspend fun syncLocalTextDoc(source: DataSource, now: Long): DataSource {
-        val parsed = textAndDocxParser.parseUri(source.id, source.title, source.location)
-        materialDigestDao.upsert(
-            parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
-        )
-        return source.copy(
-            contentHash = parsed.contentHash,
-            lastSyncedEpochMs = now,
-            syncStatus = SyncStatus.SYNCED,
-            lastError = null,
+        val effectiveLocation = migrateLegacyLocalLocationIfPossible(source)
+        return try {
+            val parsed = textAndDocxParser.parseUri(source.id, source.title, effectiveLocation)
+            materialDigestDao.upsert(
+                parsed.extracted.index.toEntity(source.subjectId, parsed.extracted.compactText, now),
+            )
+            source.copy(
+                location = effectiveLocation,
+                contentHash = parsed.contentHash,
+                lastSyncedEpochMs = now,
+                syncStatus = SyncStatus.SYNCED,
+                lastError = null,
+            )
+        } catch (ex: Exception) {
+            handleLocalFileSyncFailure(source, effectiveLocation, now, ex)
+        }
+    }
+
+    private fun migrateLegacyLocalLocationIfPossible(source: DataSource): String {
+        if (source.location.startsWith("file://", ignoreCase = true)) return source.location
+        return platform.persistLocalSourceCopy(source.location, source.title)
+    }
+
+    private suspend fun handleLocalFileSyncFailure(
+        source: DataSource,
+        effectiveLocation: String,
+        now: Long,
+        ex: Exception,
+    ): DataSource {
+        if (!isLocalFileAccessError(ex)) throw ex
+        val cachedDigest = materialDigestDao.getBySourceId(source.id)
+        if (cachedDigest != null && cachedDigest.compactTextCache.isNotBlank()) {
+            logger.warn(
+                "Sync",
+                "Доступ к внешнему файлу «${source.title}» отозван системой — сохранён кэшированный дайджест в БД",
+                ex.message,
+            )
+            return source.copy(
+                location = effectiveLocation,
+                lastSyncedEpochMs = now,
+                syncStatus = SyncStatus.SYNCED,
+                lastError = null,
+            )
+        }
+        throw IllegalStateException(
+            "Нет доступа к файлу «${source.title}» (система отозвала разрешение) — прикрепите файл заново",
+            ex,
         )
     }
 
@@ -2258,6 +2306,26 @@ class SourceRepositoryImpl(
         private val tabTwoDigitRangeRegex = Regex("""\b(\d{2})\s*[-–]\s*(\d{2})\b""")
         private val standaloneTwoDigitTabRegex = Regex("""^\d{2}(?:\s+.*)?$|^(?:гр\.?|gr\.?|group|form)\s*\d{2}\b""", RegexOption.IGNORE_CASE)
         private val twoDigitExtractRegex = Regex("""\b(\d{2})\b""")
+
+        internal fun isLocalFileAccessError(ex: Throwable): Boolean {
+            var cur: Throwable? = ex
+            while (cur != null) {
+                val cls = cur::class.simpleName.orEmpty()
+                val msg = cur.message.orEmpty()
+                if (cls.contains("SecurityException", ignoreCase = true) ||
+                    cls.contains("FileNotFoundException", ignoreCase = true) ||
+                    msg.contains("Permission Denial", ignoreCase = true) ||
+                    msg.contains("ACTION_OPEN_DOCUMENT", ignoreCase = true) ||
+                    msg.contains("MediaDocumentsProvider", ignoreCase = true) ||
+                    msg.contains("Не удалось открыть PDF-файл", ignoreCase = true) ||
+                    msg.contains("Не удалось прочитать файл", ignoreCase = true)
+                ) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
 
         internal fun shouldIncludeSecondaryTab(tabName: String, userGroupCode: String): Boolean {
             val cleanTab = tabName.trim()

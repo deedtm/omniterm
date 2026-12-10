@@ -9,9 +9,12 @@ import io.github.deedtm.omniterm.core.hash.ContentHasher
 import io.github.deedtm.omniterm.core.text.MojibakeRepairer
 import io.github.deedtm.omniterm.data.platform.ParsedPdf
 import io.github.deedtm.omniterm.data.platform.PdfDocumentReader
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
- * Reads local PDFs selected via SAF without loading large textbooks (>12 pages) into full-text memory.
+ * Reads local PDFs selected via SAF or copied into app-private storage without loading
+ * large textbooks (>12 pages) into full-text memory.
  */
 class PdfDocumentParser(
     private val context: Context,
@@ -23,8 +26,25 @@ class PdfDocumentParser(
         uriString: String,
     ): ParsedPdf {
         val uri = Uri.parse(uriString)
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Не удалось открыть PDF-файл")
+        val stream = when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).takeIf { f -> f.isFile && f.canRead() }?.inputStream() }
+            else -> context.contentResolver.openInputStream(uri)
+        } ?: error("Не удалось открыть PDF-файл")
+        val rawBytes = stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_PDF_BYTES) {
+                    error("PDF-файл превышает ограничение ${MAX_PDF_BYTES / (1024L * 1024L)} МБ")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
         val contentHash = ContentHasher.sha256Bytes(rawBytes)
 
         PDDocument.load(rawBytes).use { doc ->
@@ -69,5 +89,9 @@ class PdfDocumentParser(
 
         walk(root.firstChild, 0)
         return titles
+    }
+
+    companion object {
+        private const val MAX_PDF_BYTES = 32L * 1024L * 1024L
     }
 }
