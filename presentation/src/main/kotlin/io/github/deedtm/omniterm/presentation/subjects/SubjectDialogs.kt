@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -41,10 +42,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.CourseWidgetConfig
 import io.github.deedtm.omniterm.domain.model.CourseWidgetType
 import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.PinnedCellRole
+import io.github.deedtm.omniterm.domain.model.SheetCellRef
+import io.github.deedtm.omniterm.domain.model.SheetColumnOption
 import io.github.deedtm.omniterm.domain.model.SheetKind
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.SourceType
@@ -656,10 +661,25 @@ fun SchemaMappingEditorDialog(
     source: DataSource,
     initialMapping: SheetSchemaMapping,
     availableColumns: List<String> = emptyList(),
+    availableColumnOptions: List<SheetColumnOption> = emptyList(),
+    pinnedCellsSummary: String = "",
     onDismiss: () -> Unit,
     onSaveManual: (SheetSchemaMapping) -> Unit,
     onTriggerAiInfer: () -> Unit,
 ) {
+    val resolvedOptions = remember(availableColumnOptions, availableColumns) {
+        if (availableColumnOptions.isNotEmpty()) {
+            availableColumnOptions
+        } else {
+            availableColumns.mapIndexed { idx, hdr ->
+                SheetColumnOption(
+                    columnIndex = idx,
+                    colLetter = SheetCoordUtils.indexToColLetters(idx),
+                    header = hdr,
+                )
+            }
+        }
+    }
     var kind by remember { mutableStateOf(initialMapping.sheetKind) }
     var dataStartRow by remember { mutableStateOf(initialMapping.dataStartRow.toString()) }
     var nameCol by remember { mutableStateOf(initialMapping.nameColumnIndex.toString()) }
@@ -667,9 +687,23 @@ fun SchemaMappingEditorDialog(
     var totalCol by remember { mutableStateOf(initialMapping.totalScoreColumnIndex?.toString().orEmpty()) }
     var gradeCol by remember { mutableStateOf(initialMapping.gradeColumnIndex?.toString().orEmpty()) }
     var admissionCol by remember { mutableStateOf(initialMapping.admissionColumnIndex?.toString().orEmpty()) }
+    var scoreCellA1 by remember { mutableStateOf(initialMapping.pinnedScoreCell?.a1Ref.orEmpty()) }
+    var gradeCellA1 by remember { mutableStateOf(initialMapping.pinnedGradeCell?.a1Ref.orEmpty()) }
     var commentCols by remember { mutableStateOf(initialMapping.commentColumnIndices.joinToString(",")) }
     var useColorEval by remember { mutableStateOf(initialMapping.useColorBasedEvaluation) }
-    var showAdvanced by remember { mutableStateOf(availableColumns.isEmpty()) }
+    var showAdvanced by remember { mutableStateOf(resolvedOptions.isEmpty()) }
+    val originLabel = when (initialMapping.generatedBy) {
+        "AI_CELL_PINNED" -> "ИИ"
+        "MANUAL" -> "вручную"
+        else -> ""
+    }
+    val effectivePinnedSummary = pinnedCellsSummary.ifBlank {
+        buildList {
+            initialMapping.pinnedScoreCell?.a1Ref?.takeIf { it.isNotBlank() }?.let { add("Балл: $it") }
+            initialMapping.pinnedGradeCell?.a1Ref?.takeIf { it.isNotBlank() }?.let { add("Оценка: $it") }
+            initialMapping.pinnedAdmissionCell?.a1Ref?.takeIf { it.isNotBlank() }?.let { add("Допуск: $it") }
+        }.joinToString(" · ")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -679,9 +713,27 @@ fun SchemaMappingEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (effectivePinnedSummary.isNotBlank()) {
+                    androidx.compose.material3.Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (originLabel.isNotBlank()) {
+                                "Закреплённые ячейки ($originLabel): $effectivePinnedSummary"
+                            } else {
+                                "Закреплённые ячейки: $effectivePinnedSummary"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
                 Text(
-                    if (availableColumns.isNotEmpty()) {
-                        "Выберите заголовки колонок из таблицы."
+                    if (resolvedOptions.isNotEmpty()) {
+                        "Выберите заголовки колонок (с настоящей буквой и вашим значением)."
                     } else {
                         "Индексы колонок с нуля (0=A, 1=B, 2=C)."
                     },
@@ -706,39 +758,45 @@ fun SchemaMappingEditorDialog(
                         label = { Text("Программа", maxLines = 1, softWrap = false) },
                     )
                 }
-                if (availableColumns.isNotEmpty()) {
+                if (resolvedOptions.isNotEmpty()) {
                     ColumnDropdownField(
                         label = "ФИО",
                         selectedIndex = nameCol.toIntOrNull(),
-                        columns = availableColumns,
+                        columns = resolvedOptions,
                         allowNone = false,
                         onSelect = { nameCol = it?.toString().orEmpty() },
                     )
                     ColumnDropdownField(
                         label = "Группа",
                         selectedIndex = groupCol.toIntOrNull(),
-                        columns = availableColumns,
+                        columns = resolvedOptions,
                         allowNone = true,
                         onSelect = { groupCol = it?.toString().orEmpty() },
                     )
                     ColumnDropdownField(
                         label = "Итоговый балл",
                         selectedIndex = totalCol.toIntOrNull(),
-                        columns = availableColumns,
+                        columns = resolvedOptions,
                         allowNone = true,
-                        onSelect = { totalCol = it?.toString().orEmpty() },
+                        onSelect = { chosen ->
+                            totalCol = chosen?.toString().orEmpty()
+                            scoreCellA1 = ""
+                        },
                     )
                     ColumnDropdownField(
                         label = "Оценка",
                         selectedIndex = gradeCol.toIntOrNull(),
-                        columns = availableColumns,
+                        columns = resolvedOptions,
                         allowNone = true,
-                        onSelect = { gradeCol = it?.toString().orEmpty() },
+                        onSelect = { chosen ->
+                            gradeCol = chosen?.toString().orEmpty()
+                            gradeCellA1 = ""
+                        },
                     )
                     ColumnDropdownField(
                         label = "Допуск",
                         selectedIndex = admissionCol.toIntOrNull(),
-                        columns = availableColumns,
+                        columns = resolvedOptions,
                         allowNone = true,
                         onSelect = { admissionCol = it?.toString().orEmpty() },
                     )
@@ -746,6 +804,22 @@ fun SchemaMappingEditorDialog(
                         Text(if (showAdvanced) "Скрыть дополнительно" else "Дополнительно")
                     }
                     if (showAdvanced) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = scoreCellA1,
+                                onValueChange = { scoreCellA1 = it.trim().uppercase() },
+                                label = { Text("Ячейка балла (DR7)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = gradeCellA1,
+                                onValueChange = { gradeCellA1 = it.trim().uppercase() },
+                                label = { Text("Ячейка оценки (DS7)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         OutlinedTextField(
                             value = dataStartRow,
                             onValueChange = { dataStartRow = it.filter(Char::isDigit) },
@@ -762,6 +836,22 @@ fun SchemaMappingEditorDialog(
                         )
                     }
                 } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = scoreCellA1,
+                            onValueChange = { scoreCellA1 = it.trim().uppercase() },
+                            label = { Text("Ячейка балла (DR7)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = gradeCellA1,
+                            onValueChange = { gradeCellA1 = it.trim().uppercase() },
+                            label = { Text("Ячейка оценки (DS7)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = dataStartRow,
@@ -829,15 +919,43 @@ fun SchemaMappingEditorDialog(
             TextButton(
                 onClick = {
                     val parsedComments = commentCols.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    val parsedScoreA1 = scoreCellA1.takeIf { it.isNotBlank() }?.let { SheetCoordUtils.parseA1(it) }
+                    val parsedGradeA1 = gradeCellA1.takeIf { it.isNotBlank() }?.let { SheetCoordUtils.parseA1(it) }
+                    val manualScorePin = parsedScoreA1?.let { (r, c) ->
+                        SheetCellRef(
+                            tabName = null,
+                            rowIndex = r,
+                            colIndex = c,
+                            a1Ref = SheetCoordUtils.formatA1(r, c),
+                            label = "Балл",
+                            role = PinnedCellRole.TOTAL_SCORE,
+                            isStudentRowRelative = initialMapping.studentRowIndex == r,
+                        )
+                    }
+                    val manualGradePin = parsedGradeA1?.let { (r, c) ->
+                        SheetCellRef(
+                            tabName = null,
+                            rowIndex = r,
+                            colIndex = c,
+                            a1Ref = SheetCoordUtils.formatA1(r, c),
+                            label = "Оценка",
+                            role = PinnedCellRole.GRADE,
+                            isStudentRowRelative = initialMapping.studentRowIndex == r,
+                        )
+                    }
+                    val effectiveTotalCol = parsedScoreA1?.second ?: totalCol.toIntOrNull()
+                    val effectiveGradeCol = parsedGradeA1?.second ?: gradeCol.toIntOrNull()
                     onSaveManual(
                         initialMapping.copy(
                             sheetKind = kind,
                             dataStartRow = dataStartRow.toIntOrNull() ?: initialMapping.dataStartRow,
                             nameColumnIndex = nameCol.toIntOrNull() ?: initialMapping.nameColumnIndex,
                             groupColumnIndex = groupCol.toIntOrNull(),
-                            totalScoreColumnIndex = totalCol.toIntOrNull(),
-                            gradeColumnIndex = gradeCol.toIntOrNull(),
+                            totalScoreColumnIndex = effectiveTotalCol,
+                            gradeColumnIndex = effectiveGradeCol,
                             admissionColumnIndex = admissionCol.toIntOrNull(),
+                            pinnedScoreCell = manualScorePin,
+                            pinnedGradeCell = manualGradePin,
                             commentColumnIndices = parsedComments,
                             useColorBasedEvaluation = useColorEval,
                         ),
@@ -855,16 +973,20 @@ fun SchemaMappingEditorDialog(
 private fun ColumnDropdownField(
     label: String,
     selectedIndex: Int?,
-    columns: List<String>,
+    columns: List<SheetColumnOption>,
     allowNone: Boolean,
     onSelect: (Int?) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val display = selectedIndex?.let { idx ->
-        val letter = indexToColLetter(idx)
-        val header = columns.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Колонка $idx"
-        "$letter · $header"
-    } ?: "Не выбрано"
+    val selectedOption = selectedIndex?.let { idx -> columns.firstOrNull { it.columnIndex == idx } }
+    val display = when {
+        selectedOption != null -> {
+            val preview = selectedOption.studentValuePreview.takeIf { it.isNotBlank() }?.let { " = $it" }.orEmpty()
+            "${selectedOption.colLetter} · ${selectedOption.header}$preview"
+        }
+        selectedIndex != null -> "${SheetCoordUtils.indexToColLetters(selectedIndex)} · Колонка $selectedIndex"
+        else -> "Не выбрано"
+    }
 
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
@@ -887,7 +1009,7 @@ private fun ColumnDropdownField(
         androidx.compose.material3.DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.heightIn(max = 300.dp),
+            modifier = Modifier.heightIn(max = 320.dp),
         ) {
             if (allowNone) {
                 androidx.compose.material3.DropdownMenuItem(
@@ -898,28 +1020,19 @@ private fun ColumnDropdownField(
                     },
                 )
             }
-            columns.forEachIndexed { idx, header ->
-                val title = header.ifBlank { "Колонка $idx" }
+            columns.forEach { col ->
+                val preview = col.studentValuePreview.takeIf { it.isNotBlank() }?.let { " = $it" }.orEmpty()
+                val title = col.header.ifBlank { "Колонка ${col.columnIndex}" }
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("${indexToColLetter(idx)} · $title", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("${col.colLetter} · $title$preview", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     onClick = {
                         expanded = false
-                        onSelect(idx)
+                        onSelect(col.columnIndex)
                     },
                 )
             }
         }
     }
-}
-
-private fun indexToColLetter(index: Int): String {
-    var n = index
-    val sb = StringBuilder()
-    do {
-        sb.append(('A' + (n % 26)))
-        n = n / 26 - 1
-    } while (n >= 0)
-    return sb.reverse().toString()
 }
 
 @Composable

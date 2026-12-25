@@ -4,9 +4,11 @@ import io.github.deedtm.omniterm.core.privacy.PromptAnonymizer
 import io.github.deedtm.omniterm.domain.model.MemoryDecayTier
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.StudentProfile
+import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
 import io.github.deedtm.omniterm.domain.model.Subject
 import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
+import io.github.deedtm.omniterm.core.time.DateTimeUtils
 
 /**
  * Builds the prompt that turns an unstructured student note, share-sheet item, or Telegram message
@@ -24,6 +26,7 @@ object InboxPromptBuilder {
         anonymize: Boolean = true,
         memoryBySubjectId: Map<String?, List<SubjectMemoryEntry>> = emptyMap(),
         todayEpochDay: Long = 0L,
+        upcomingDeadlinesBySubjectId: Map<String, List<StudyChecklistItem>> = emptyMap(),
     ): Pair<String, String> {
         val system = """
 Ты — универсальный ИИ-ассистент OmniTerm.
@@ -74,7 +77,7 @@ object InboxPromptBuilder {
    - Если старое напоминание/статус больше неактуально (например КР прошла, работа проверена, вопрос закрыт) — обязательно добавь RESOLVE_MEMORY (id в replacesMemoryIds) и НЕ оставляй противоречий.
    - НЕ дублируй одно и то же изменение сразу в двух действиях (например UPDATE_SUBJECT_SETTINGS и UPSERT_MEMORY).
 2. ЗАВЕРШЕНИЕ КУРСА: Если написано, что курс закрыт / получен зачёт или итоговая оценка / семестр по предмету закончился — используй MARK_COURSE_COMPLETED с finalResultLabel.
-3. НЕ СОЗДАВАЙ ПРОШЛЫЕ ДЕДЛАЙНЫ: ADD_DEADLINE только для будущих дат (>= «Сегодня»). Если событие уже прошло — используй COMPLETE_DEADLINE или RESOLVE_MEMORY (и RESULT_OVERRIDE, если известен балл).
+3. НЕ СОЗДАВАЙ ПРОШЛЫЕ И ДУБЛИРУЮЩИЕСЯ ДЕДЛАЙНЫ: ADD_DEADLINE только для будущих дат (>= «Сегодня»). Проверь список «ТЕКУЩИЕ ДЕДЛАЙНЫ» у предмета — если событие на эту дату/тему уже записано (даже другими словами), НЕ добавляй повторный ADD_DEADLINE! Если событие уже прошло — используй COMPLETE_DEADLINE или RESOLVE_MEMORY (и RESULT_OVERRIDE, если известен балл).
 4. ПРИОРИТЕТ В TELEGRAM: Пометка [АДМИН/ПРЕПОД] авторитетна; догадки [студент] не считай официальным фактом.
 5. ИСТОЧНИКИ И РАСПИСАНИЕ: Для постоянных ссылок (таблица, сайт курса, Git) — ATTACH_SOURCE. Для импорта новых курсов из расписания — CREATE_SUBJECT. Для разовой таблицы результатов одной КР — UPSERT_MEMORY с memoryCategory="RESULT_OVERRIDE".
 6. Внутри строк используй «ёлочки» вместо двойных кавычек.
@@ -99,6 +102,17 @@ object InboxPromptBuilder {
                 }
                 val lcStr = if (subj.isCompleted) " [СДАН]" else ""
                 appendLine("- subjectId=${subj.id} | название=«${subj.name}»$lcStr | формат=${subj.displayTargetLabel}$mStr")
+
+                val deadlines = upcomingDeadlinesBySubjectId[subj.id].orEmpty()
+                    .filter { it.dueEpochDay != null && it.dueEpochDay >= todayEpochDay - 3L }
+                    .take(6)
+                if (deadlines.isNotEmpty()) {
+                    val dStr = deadlines.joinToString(", ") { d ->
+                        val dt = d.dueEpochDay?.let { DateTimeUtils.formatIsoDate(it) } ?: "без даты"
+                        "«${d.title.take(45)}» ($dt)"
+                    }
+                    appendLine("  ТЕКУЩИЕ ДЕДЛАЙНЫ: $dStr")
+                }
 
                 val memories = memoryBySubjectId[subj.id].orEmpty()
                     .filter { if (todayEpochDay > 0L) it.decayTier(todayEpochDay) != MemoryDecayTier.EXPIRED else true }

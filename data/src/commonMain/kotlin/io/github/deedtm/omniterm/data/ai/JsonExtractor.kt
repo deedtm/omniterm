@@ -1,6 +1,9 @@
 package io.github.deedtm.omniterm.data.ai
 
+import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.data.local.db.dataJson
+import io.github.deedtm.omniterm.data.parser.sheets.HeuristicSheetSchemaDetector
 import io.github.deedtm.omniterm.domain.model.AiStudyPlan
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.AutoTrackerSpec
@@ -19,6 +22,8 @@ import io.github.deedtm.omniterm.domain.model.MappedTaskColumn
 import io.github.deedtm.omniterm.domain.model.MemoryCategory
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.PlannedAction
+import io.github.deedtm.omniterm.domain.model.PinnedCellRole
+import io.github.deedtm.omniterm.domain.model.SheetCellRef
 import io.github.deedtm.omniterm.domain.model.SheetKind
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.SheetSourceCatalog
@@ -230,6 +235,29 @@ object JsonExtractor {
         val admissionStatus: String? = null,
         val laggingTasks: List<AiSheetLagTaskDto>? = null,
         val summaryNote: String? = null,
+    )
+
+    @Serializable
+    private data class PinnedCellDto(
+        val tab: String? = null,
+        val a1: String? = null,
+        val label: String? = null,
+        val isFixed: Boolean? = null,
+    )
+
+    @Serializable
+    private data class CellPinnedMappingDto(
+        val sheetKind: String? = null,
+        val studentRowExcel: Int? = null,
+        val scoreCell: PinnedCellDto? = null,
+        val sumScoreCells: List<PinnedCellDto>? = null,
+        val maxScoreCell: PinnedCellDto? = null,
+        val maxTotalScore: Double? = null,
+        val gradeCell: PinnedCellDto? = null,
+        val admissionCell: PinnedCellDto? = null,
+        val extraCells: List<PinnedCellDto>? = null,
+        val useColorBasedEvaluation: Boolean? = null,
+        val sheetNotes: String? = null,
     )
 
     fun extractJsonObject(raw: String): String {
@@ -910,6 +938,52 @@ object JsonExtractor {
                 }
             }
 
+            val pinnedScore = if (totalMode == TotalScoreMode.SINGLE_COLUMN && singleCol != null) {
+                baseline.studentRowIndex?.let { rIdx ->
+                    SheetCellRef(
+                        tabName = null,
+                        rowIndex = rIdx,
+                        colIndex = singleCol,
+                        a1Ref = SheetCoordUtils.formatA1(rIdx, singleCol),
+                        label = resolvedScoreScalars.firstOrNull()?.header.orEmpty(),
+                        role = PinnedCellRole.TOTAL_SCORE,
+                        isStudentRowRelative = true,
+                    )
+                }
+            } else {
+                null
+            }
+            val pinnedGrade = if (gradeColPrimary != null) {
+                baseline.studentRowIndex?.let { rIdx ->
+                    SheetCellRef(
+                        tabName = null,
+                        rowIndex = rIdx,
+                        colIndex = gradeColPrimary,
+                        a1Ref = SheetCoordUtils.formatA1(rIdx, gradeColPrimary),
+                        label = resolvedGrade?.header.orEmpty(),
+                        role = PinnedCellRole.GRADE,
+                        isStudentRowRelative = true,
+                    )
+                }
+            } else {
+                null
+            }
+            val pinnedAdmission = if (admColPrimary != null) {
+                baseline.studentRowIndex?.let { rIdx ->
+                    SheetCellRef(
+                        tabName = null,
+                        rowIndex = rIdx,
+                        colIndex = admColPrimary,
+                        a1Ref = SheetCoordUtils.formatA1(rIdx, admColPrimary),
+                        label = resolvedAdm?.header.orEmpty(),
+                        role = PinnedCellRole.ADMISSION,
+                        isStudentRowRelative = true,
+                    )
+                }
+            } else {
+                null
+            }
+
             sheetMappings[sid] = baseline.copy(
                 totalScoreMode = totalMode,
                 totalScoreColumnIndex = singleCol,
@@ -924,6 +998,9 @@ object JsonExtractor {
                 useColorBasedEvaluation = trackColor,
                 defaultTaskRetakePolicy = defaultTaskPolicy,
                 generatedBy = generatedBy,
+                pinnedScoreCell = pinnedScore,
+                pinnedGradeCell = pinnedGrade,
+                pinnedAdmissionCell = pinnedAdmission,
             )
         }
 
@@ -1166,6 +1243,168 @@ object JsonExtractor {
             low.contains("дз") || low.contains("домаш") || low.contains("hw") -> TaskKind.HOMEWORK
             else -> TaskKind.OTHER
         }
+    }
+
+    fun parseCellPinnedMappingWithError(
+        rawContent: String,
+        baseline: SheetSchemaMapping,
+        primaryRows: List<List<String>>,
+        secondaryTabs: Map<String, Pair<List<List<String>>, List<List<String?>>>> = emptyMap(),
+        userFullName: String = "",
+        primaryTabName: String? = null,
+    ): Pair<SheetSchemaMapping?, String?> {
+        val jsonStr = repairJson(rawContent)
+        val decoded = runCatching { dataJson.decodeFromString<CellPinnedMappingDto>(jsonStr) }
+        val dto = decoded.getOrElse { ex ->
+            return null to "${ex::class.simpleName}: ${ex.message}"
+        }
+
+        val studentIdRegex = Regex("""^\d{5,8}$""")
+
+        fun resolveTabRows(tabName: String?): Pair<String?, List<List<String>>> {
+            val clean = tabName?.trim()?.takeIf { it.isNotEmpty() }
+            if (clean == null || (primaryTabName != null && clean.equals(primaryTabName, ignoreCase = true))) {
+                return null to primaryRows
+            }
+            val matched = secondaryTabs.entries.firstOrNull { (tName, _) ->
+                tName.equals(clean, ignoreCase = true) || tName.contains(clean, ignoreCase = true)
+            }
+            return if (matched != null) {
+                matched.key to matched.value.first
+            } else {
+                null to emptyList()
+            }
+        }
+
+        fun resolvePinned(cellDto: PinnedCellDto?, role: PinnedCellRole, rejectIdsAndErrors: Boolean): SheetCellRef? {
+            val rawA1 = cellDto?.a1?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val (rowIdx, colIdx) = SheetCoordUtils.parseA1(rawA1) ?: return null
+            val (resolvedTab, tabRows) = resolveTabRows(cellDto.tab)
+            if (tabRows.isEmpty() || rowIdx !in tabRows.indices) return null
+            val cellValue = tabRows[rowIdx].getOrNull(colIdx)?.trim().orEmpty()
+            if (rejectIdsAndErrors && (HeuristicSheetSchemaDetector.isFormulaError(cellValue) || studentIdRegex.matches(cellValue))) {
+                return null
+            }
+            val normalizedA1 = SheetCoordUtils.formatA1(rowIdx, colIdx)
+            val isFixed = cellDto.isFixed ?: (role == PinnedCellRole.MAX_SCORE)
+            return SheetCellRef(
+                tabName = resolvedTab,
+                rowIndex = rowIdx,
+                colIndex = colIdx,
+                a1Ref = normalizedA1,
+                label = cellDto.label?.trim().orEmpty().take(48),
+                role = role,
+                isStudentRowRelative = !isFixed,
+            )
+        }
+
+        val detectedStudentRow = dto.studentRowExcel?.let { it - 1 }
+            ?.takeIf { it in primaryRows.indices }
+            ?: run {
+                if (userFullName.isBlank()) null
+                else {
+                    val colsToTry = (listOf(baseline.nameColumnIndex) + (0..3)).distinct().filter { it >= 0 }
+                    primaryRows.indices.maxByOrNull { rIdx ->
+                        colsToTry.maxOfOrNull { c ->
+                            FuzzyNameMatcher.matchScore(userFullName, primaryRows[rIdx].getOrNull(c).orEmpty())
+                        } ?: 0.0
+                    }?.takeIf { rIdx ->
+                        colsToTry.any { c ->
+                            FuzzyNameMatcher.matchScore(userFullName, primaryRows[rIdx].getOrNull(c).orEmpty()) >= 0.82
+                        }
+                    }
+                }
+            }
+
+        val pinnedScore = resolvePinned(dto.scoreCell, PinnedCellRole.TOTAL_SCORE, rejectIdsAndErrors = true)
+        val pinnedSums = dto.sumScoreCells.orEmpty()
+            .mapNotNull { resolvePinned(it, PinnedCellRole.TOTAL_SCORE, rejectIdsAndErrors = true) }
+            .distinctBy { "${it.tabName.orEmpty()}|${it.rowIndex}|${it.colIndex}" }
+        val pinnedMax = resolvePinned(dto.maxScoreCell, PinnedCellRole.MAX_SCORE, rejectIdsAndErrors = true)
+        val pinnedGrade = resolvePinned(dto.gradeCell, PinnedCellRole.GRADE, rejectIdsAndErrors = true)
+        val pinnedAdmission = resolvePinned(dto.admissionCell, PinnedCellRole.ADMISSION, rejectIdsAndErrors = true)
+        val pinnedExtras = dto.extraCells.orEmpty()
+            .mapNotNull { resolvePinned(it, PinnedCellRole.EXTRA_METRIC, rejectIdsAndErrors = true) }
+            .take(6)
+
+        if (pinnedScore == null && pinnedSums.isEmpty() && pinnedGrade == null && pinnedAdmission == null) {
+            return null to "ИИ не вернул ни одной валидной координаты ячейки"
+        }
+
+        val totalMode: TotalScoreMode
+        val singleTotalCol: Int?
+        val sumCols: List<Int>
+        val crossTabScores: List<TabColumnRef>
+        when {
+            pinnedScore != null -> {
+                totalMode = TotalScoreMode.SINGLE_COLUMN
+                if (pinnedScore.tabName == null) {
+                    singleTotalCol = pinnedScore.colIndex
+                    sumCols = emptyList()
+                    crossTabScores = emptyList()
+                } else {
+                    singleTotalCol = null
+                    sumCols = emptyList()
+                    crossTabScores = listOf(TabColumnRef(pinnedScore.tabName, pinnedScore.colIndex, pinnedScore.label))
+                }
+            }
+            pinnedSums.isNotEmpty() -> {
+                totalMode = TotalScoreMode.SUM_OF_COLUMNS
+                singleTotalCol = null
+                if (pinnedSums.all { it.tabName == null }) {
+                    sumCols = pinnedSums.map { it.colIndex }.distinct()
+                    crossTabScores = emptyList()
+                } else {
+                    sumCols = emptyList()
+                    crossTabScores = pinnedSums.map { TabColumnRef(it.tabName, it.colIndex, it.label) }
+                }
+            }
+            else -> {
+                totalMode = TotalScoreMode.NONE
+                singleTotalCol = null
+                sumCols = emptyList()
+                crossTabScores = emptyList()
+            }
+        }
+
+        val resolvedMaxFromCell = pinnedMax?.let { ref ->
+            val (_, tabRows) = resolveTabRows(ref.tabName)
+            tabRows.getOrNull(ref.rowIndex)?.getOrNull(ref.colIndex)?.let { HeuristicSheetSchemaDetector.parseLocaleDouble(it) }
+                ?.takeIf { it > 0.0 }
+        }
+        val kind = if (dto.sheetKind.orEmpty().contains("SYLLABUS", ignoreCase = true)) {
+            SheetKind.SYLLABUS_TABLE
+        } else {
+            SheetKind.GRADE_TABLE
+        }
+
+        val mapping = baseline.copy(
+            sheetKind = kind,
+            totalScoreMode = totalMode,
+            totalScoreColumnIndex = singleTotalCol,
+            sumScoreColumnIndices = sumCols,
+            crossTabScoreRefs = crossTabScores,
+            gradeColumnIndex = pinnedGrade?.takeIf { it.tabName == null }?.colIndex,
+            crossTabGradeRef = pinnedGrade?.takeIf { it.tabName != null }?.let {
+                TabColumnRef(it.tabName, it.colIndex, it.label)
+            },
+            admissionColumnIndex = pinnedAdmission?.takeIf { it.tabName == null }?.colIndex,
+            crossTabAdmissionRef = pinnedAdmission?.takeIf { it.tabName != null }?.let {
+                TabColumnRef(it.tabName, it.colIndex, it.label)
+            },
+            maxTotalScore = dto.maxTotalScore?.takeIf { it > 0.0 } ?: resolvedMaxFromCell ?: baseline.maxTotalScore,
+            useColorBasedEvaluation = dto.useColorBasedEvaluation ?: baseline.useColorBasedEvaluation,
+            sheetNotes = dto.sheetNotes?.trim().orEmpty().take(400).ifBlank { baseline.sheetNotes },
+            studentRowIndex = detectedStudentRow ?: pinnedScore?.rowIndex ?: pinnedGrade?.rowIndex,
+            pinnedScoreCell = pinnedScore,
+            pinnedSumScoreCells = pinnedSums,
+            pinnedMaxScoreCell = pinnedMax,
+            pinnedGradeCell = pinnedGrade,
+            pinnedAdmissionCell = pinnedAdmission,
+            pinnedExtraCells = pinnedExtras,
+            generatedBy = "AI_CELL_PINNED",
+        )
+        return mapping to null
     }
 
     fun parseAiSheetEvaluationWithError(rawContent: String): Pair<ParsedAiSheetEvaluation?, String?> {

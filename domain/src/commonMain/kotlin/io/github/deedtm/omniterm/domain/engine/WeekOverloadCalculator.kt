@@ -167,7 +167,12 @@ object WeekOverloadCalculator {
             }
         }
 
-        checklist.forEach { item ->
+        val dedupedChecklist = ChecklistDeduplicator.deduplicate(
+            items = checklist,
+            subjectNamesById = subjectMap.mapValues { it.value.name },
+        ).kept
+
+        dedupedChecklist.forEach { item ->
             val due = item.dueEpochDay ?: return@forEach
             if (due !in horizonStart..horizonEnd) return@forEach
             val subj = subjectMap[item.subjectId] ?: return@forEach

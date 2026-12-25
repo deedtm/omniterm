@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val baseVersionCode = 8
+val baseVersionCode = 9
 val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
 
 android {
@@ -19,7 +19,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = baseVersionCode
-        versionName = System.getenv("OMNITERM_VERSION_NAME") ?: "0.7-gamma"
+        versionName = System.getenv("OMNITERM_VERSION_NAME") ?: "0.7.1-gamma"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

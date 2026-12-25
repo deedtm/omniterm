@@ -9,6 +9,7 @@ import io.github.deedtm.omniterm.data.local.db.SubjectMetricDao
 import io.github.deedtm.omniterm.data.local.db.toDomain
 import io.github.deedtm.omniterm.data.local.db.toEntity
 import io.github.deedtm.omniterm.data.local.security.PreferencesStore
+import io.github.deedtm.omniterm.domain.engine.ChecklistDeduplicator
 import io.github.deedtm.omniterm.domain.model.MetricHistoryPoint
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
@@ -20,7 +21,9 @@ import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.StudyInfoRepository
 import io.github.deedtm.omniterm.domain.repository.SubjectRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import io.github.deedtm.omniterm.core.time.DateTimeUtils
 
 class ProfileRepositoryImpl(
@@ -57,12 +60,44 @@ class SubjectRepositoryImpl(
         subjectDao.deleteById(subjectId)
     }
 
+    private var checklistCleanedOnce = false
+
+    private suspend fun healChecklistOnce() {
+        if (checklistCleanedOnce) return
+        checklistCleanedOnce = true
+        runCatching {
+            val subjectNames = subjectDao.getActiveSubjects().associate { it.id to it.name }
+            val all = checklistDao.getAllOnce().map { it.toDomain() }
+            val dedup = ChecklistDeduplicator.deduplicate(all, subjectNames)
+            if (dedup.updatedWinners.isNotEmpty()) {
+                checklistDao.upsertAll(dedup.updatedWinners.map { it.toEntity() })
+            }
+            if (dedup.removedIds.isNotEmpty()) {
+                dedup.removedIds.chunked(100).forEach { chunk ->
+                    checklistDao.deleteByIds(chunk)
+                }
+            }
+        }
+    }
+
     override fun observeChecklist(subjectId: String): Flow<List<StudyChecklistItem>> {
-        return checklistDao.observeBySubject(subjectId).map { list -> list.map { it.toDomain() } }
+        return combine(
+            checklistDao.observeBySubject(subjectId),
+            subjectDao.observeSubject(subjectId),
+        ) { list, subj ->
+            val names = subj?.let { mapOf(it.id to it.name) }.orEmpty()
+            ChecklistDeduplicator.deduplicate(list.map { it.toDomain() }, names).kept
+        }.onStart { healChecklistOnce() }
     }
 
     override fun observeAllChecklist(): Flow<List<StudyChecklistItem>> {
-        return checklistDao.observeAll().map { list -> list.map { it.toDomain() } }
+        return combine(
+            checklistDao.observeAll(),
+            subjectDao.observeSubjects(includeArchived = true),
+        ) { list, subjects ->
+            val names = subjects.associate { it.id to it.name }
+            ChecklistDeduplicator.deduplicate(list.map { it.toDomain() }, names).kept
+        }.onStart { healChecklistOnce() }
     }
 
     override suspend fun upsertChecklistItems(items: List<StudyChecklistItem>) {

@@ -84,11 +84,21 @@ object HeuristicSheetSchemaDetector {
             stackedHeaders,
             listOf("оценка", "grade", "итоговая"),
             exclude = (setOfNotNull(detectedNameCol, groupCol) + reservedTotals),
+            preferRightmost = true,
         ) { col ->
             val leaf = stackedHeaders[col].substringAfterLast(" > ").trim().lowercase()
             (leafHeaderCounts[leaf] ?: 0) < 2 &&
                 !isLikelyStudentIdColumn(rows, dataStartRow, col, stackedHeaders[col]) &&
                 !hasLikelyIdValues(rows, dataStartRow, col)
+        } ?: findColumnByKeywords(
+            stackedHeaders,
+            listOf("семестр", "итог"),
+            exclude = (setOfNotNull(detectedNameCol, groupCol) + reservedTotals),
+            preferRightmost = true,
+        ) { col ->
+            val leaf = stackedHeaders[col].substringAfterLast(" > ").trim().lowercase()
+            (leafHeaderCounts[leaf] ?: 0) < 2 &&
+                isValidScoreColumn(rows, dataStartRow, col, stackedHeaders[col], rejectConstant = true)
         }
         val admissionCol = findColumnByKeywords(
             stackedHeaders,
@@ -360,15 +370,15 @@ object HeuristicSheetSchemaDetector {
             "total score",
             "grand total",
             "основные баллы",
-            "семестровый",
-            "рейтинг",
             "итог",
             "итого",
             "total",
             "всего",
-            "семестр",
-            "сумма",
             "баллы",
+            "семестровый",
+            "семестр",
+            "рейтинг",
+            "сумма",
             "балл",
             "очки",
         )
@@ -395,7 +405,8 @@ object HeuristicSheetSchemaDetector {
 
         val globalMatches = mutableListOf<Int>()
         for (kw in strongGlobalPriority) {
-            for (c in headers.indices) {
+            // Iterate rightmost-first: university sheets put course-level totals on the far right (e.g. DR/DS).
+            for (c in headers.indices.reversed()) {
                 if (c in exclude) continue
                 val h = headers[c]
                 if (h.isBlank() || isDisqualifiedTotalHeader(h)) continue
@@ -455,10 +466,12 @@ object HeuristicSheetSchemaDetector {
         headers: List<String>,
         keywords: List<String>,
         exclude: Set<Int>,
+        preferRightmost: Boolean = false,
         predicate: (Int) -> Boolean = { true },
     ): Int? {
+        val order = if (preferRightmost) headers.indices.reversed() else headers.indices
         for (kw in keywords) {
-            val match = headers.indices.firstOrNull { c ->
+            val match = order.firstOrNull { c ->
                 c !in exclude && headers[c].lowercase().contains(kw) && predicate(c)
             }
             if (match != null) return match

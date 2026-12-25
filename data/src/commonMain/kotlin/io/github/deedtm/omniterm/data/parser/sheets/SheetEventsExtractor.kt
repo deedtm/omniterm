@@ -41,6 +41,7 @@ object SheetEventsExtractor {
         tabName: String? = null,
         today: LocalDate = DateTimeUtils.currentLocalDate(),
         maxEvents: Int = 15,
+        headerRowCount: Int? = null,
     ): List<ExtractedSheetEvent> {
         if (rows.isEmpty()) return emptyList()
 
@@ -48,15 +49,24 @@ object SheetEventsExtractor {
         val maxDate = today.plus(DatePeriod(days = 180))
         val found = linkedMapOf<String, ExtractedSheetEvent>()
 
-        // 1) Scan top header rows (columns with work keyword + explicit deadline date)
-        val headerScanRows = rows.take(4)
+        // 1) Scan strictly header rows (NEVER student data rows containing decimal scores like 1.0 / 1.5)
+        val headerLimit = if (headerRowCount != null) {
+            headerRowCount.coerceIn(1, 5)
+        } else {
+            val firstStudentRow = rows.indices.take(6).firstOrNull { rIdx ->
+                (0..3).any { col -> personRowHintRegex.matches(rows[rIdx].getOrNull(col)?.trim().orEmpty()) }
+            }
+            (firstStudentRow ?: rows.size.coerceAtMost(4)).coerceIn(0, 4)
+        }
+        val headerScanRows = rows.take(headerLimit)
         val maxHeaderCols = headerScanRows.maxOfOrNull { it.size } ?: 0
         for (col in 0 until maxHeaderCols) {
             val colStrings = headerScanRows.mapNotNull { r ->
                 r.getOrNull(col)?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }
             }
             if (colStrings.isEmpty()) continue
-            val joined = colStrings.joinToString(" · ")
+            val descriptiveStrings = colStrings.filterNot { plainShortNumRegex.matches(it) }
+            val joined = descriptiveStrings.joinToString(" · ")
             val lowJoined = joined.lowercase()
             if (metaDateNoiseKeywords.any { lowJoined.contains(it) }) continue
             if (workKeywords.none { lowJoined.contains(it) }) continue
@@ -85,9 +95,11 @@ object SheetEventsExtractor {
             val row = rows[rIdx]
             if (row.all { it.isBlank() }) continue
 
-            // Skip individual student gradebook rows so random dates/scores aren't misread as course deadlines
-            val firstNonBlank = row.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            if (!tabLooksSchedule && personRowHintRegex.matches(firstNonBlank)) continue
+            // Skip individual student gradebook rows (check cols 0..3 since col 0 is often row number 1, 2, 3...)
+            val isStudentRow = (0..3).any { c ->
+                personRowHintRegex.matches(row.getOrNull(c)?.trim().orEmpty())
+            }
+            if (!tabLooksSchedule && isStudentRow) continue
 
             val rowDates = mutableListOf<Pair<Int, LocalDate>>()
             row.forEachIndexed { colIdx, raw ->

@@ -2,9 +2,12 @@ package io.github.deedtm.omniterm.data.parser.sheets
 
 import io.github.deedtm.omniterm.core.text.CellColorAnalyzer
 import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.domain.model.AutoTrackerSpec
 import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
 import io.github.deedtm.omniterm.domain.model.CanonicalTaskComparison
+import io.github.deedtm.omniterm.domain.model.SheetCellRef
+import io.github.deedtm.omniterm.domain.model.SheetColumnOption
 import io.github.deedtm.omniterm.domain.model.SheetKind
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.TabColumnRef
@@ -127,7 +130,11 @@ object CanonicalSheetApplier {
 
         val targetIndexed = findTargetStudentRow(groupRows, mapping.nameColumnIndex, userFullName)
             ?: findTargetStudentRow(indexedAll.drop(mapping.dataStartRow), mapping.nameColumnIndex, userFullName)
+            ?: mapping.studentRowIndex?.takeIf { it in rows.indices }?.let { rIdx ->
+                IndexedRow(rIdx, rows[rIdx])
+            }
         val targetRow = targetIndexed?.cells
+        val isPinnedOrManual = mapping.generatedBy == "MANUAL" || mapping.generatedBy == "AI_CELL_PINNED"
         val targetColors = if (mapping.useColorBasedEvaluation) {
             targetIndexed?.let { cellColors.getOrNull(it.sheetRowIndex) }.orEmpty()
         } else {
@@ -157,7 +164,7 @@ object CanonicalSheetApplier {
         val validSingleTotalCol = if (
             totalCol == null ||
             totalColLooksLikeId ||
-            totalColIsConstant ||
+            (!isPinnedOrManual && totalColIsConstant) ||
             targetTotalIsFormulaError ||
             (totalColErrorCount > 0 && validPeerSingleCount * 2 <= groupRows.size.coerceAtLeast(1))
         ) {
@@ -166,21 +173,46 @@ object CanonicalSheetApplier {
             totalCol
         }
 
-        // Pre-index any secondary tabs referenced by crossTabScoreRefs / crossTabGradeRef / crossTabAdmissionRef
+        // Pre-index any secondary tabs referenced by crossTab refs or pinned cell refs
         val neededTabNames = buildSet {
             mapping.crossTabScoreRefs.mapNotNullTo(this) { it.tabName?.takeIf(String::isNotBlank) }
             mapping.crossTabGradeRef?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
             mapping.crossTabAdmissionRef?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
+            mapping.pinnedScoreCell?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
+            mapping.pinnedSumScoreCells.mapNotNullTo(this) { it.tabName?.takeIf(String::isNotBlank) }
+            mapping.pinnedMaxScoreCell?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
+            mapping.pinnedGradeCell?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
+            mapping.pinnedAdmissionCell?.tabName?.takeIf(String::isNotBlank)?.let { add(it) }
         }
+        val secondaryTabRaw = linkedMapOf<String, List<List<String>>>()
         val secondaryTabIndex = linkedMapOf<String, Pair<SheetSchemaMapping, List<IndexedRow>>>()
         neededTabNames.forEach { wanted ->
             val matchedRows = secondaryTabs.entries.firstOrNull { (tName, _) ->
                 tName.equals(wanted, ignoreCase = true) || tName.contains(wanted, ignoreCase = true)
             }?.value?.first
             if (!matchedRows.isNullOrEmpty()) {
+                secondaryTabRaw[wanted] = matchedRows
                 val tabMap = HeuristicSheetSchemaDetector.detect(matchedRows, userFullName, userGroupCode)
                 val tabIndexed = matchedRows.mapIndexed { idx, r -> IndexedRow(idx, r) }.drop(tabMap.dataStartRow)
                 secondaryTabIndex[wanted] = tabMap to tabIndexed
+            }
+        }
+
+        fun readPinnedCell(ref: SheetCellRef, currentPrimaryStudentRow: Int?, studentName: String): String? {
+            val wantedTab = ref.tabName?.takeIf(String::isNotBlank)
+            return if (wantedTab == null) {
+                val resolvedRow = if (ref.isStudentRowRelative) currentPrimaryStudentRow ?: ref.rowIndex else ref.rowIndex
+                rows.getOrNull(resolvedRow)?.getOrNull(ref.colIndex)?.trim()
+            } else {
+                val tabRows = secondaryTabRaw[wantedTab] ?: return null
+                val resolvedRow = if (ref.isStudentRowRelative) {
+                    val (tabMap, indexedTab) = secondaryTabIndex[wantedTab] ?: return null
+                    val matched = if (studentName.isNotBlank()) findTargetStudentRow(indexedTab, tabMap.nameColumnIndex, studentName) else null
+                    matched?.sheetRowIndex ?: ref.rowIndex
+                } else {
+                    ref.rowIndex
+                }
+                tabRows.getOrNull(resolvedRow)?.getOrNull(ref.colIndex)?.trim()
             }
         }
 
@@ -198,10 +230,26 @@ object CanonicalSheetApplier {
             return matched?.cells?.getOrNull(ref.columnIndex)?.trim()
         }
 
-        fun computeRowTotal(row: List<String>?): Double? {
+        fun computeRowTotal(row: List<String>?, rowIdx: Int? = null): Double? {
             if (row == null) return null
+            val sName = row.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
+            val pinnedScore = mapping.pinnedScoreCell
+            if (pinnedScore != null) {
+                return parseValidScoreCell(readPinnedCell(pinnedScore, rowIdx, sName))
+            }
+            if (mapping.pinnedSumScoreCells.isNotEmpty()) {
+                var sum = 0.0
+                var count = 0
+                for (ref in mapping.pinnedSumScoreCells) {
+                    val v = parseValidScoreCell(readPinnedCell(ref, rowIdx, sName))
+                    if (v != null) {
+                        sum += v
+                        count++
+                    }
+                }
+                return if (count > 0) (sum * 100.0).roundToInt() / 100.0 else null
+            }
             if (mapping.crossTabScoreRefs.isNotEmpty() && mapping.totalScoreMode != TotalScoreMode.NONE) {
-                val sName = row.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
                 var sum = 0.0
                 var count = 0
                 for (ref in mapping.crossTabScoreRefs) {
@@ -216,11 +264,13 @@ object CanonicalSheetApplier {
             return when (mapping.totalScoreMode) {
                 TotalScoreMode.NONE -> null
                 TotalScoreMode.SUM_OF_COLUMNS -> {
-                    sumColumns(row, mapping.sumScoreColumnIndices) ?: inferRowSum(row, mapping)
+                    sumColumns(row, mapping.sumScoreColumnIndices) ?: if (isPinnedOrManual) null else inferRowSum(row, mapping)
                 }
                 TotalScoreMode.SINGLE_COLUMN -> {
                     if (validSingleTotalCol != null) {
                         parseValidScoreCell(row.getOrNull(validSingleTotalCol))
+                    } else if (isPinnedOrManual) {
+                        null
                     } else {
                         sumColumns(row, mapping.sumScoreColumnIndices) ?: inferRowSum(row, mapping)
                     }
@@ -228,9 +278,14 @@ object CanonicalSheetApplier {
             }
         }
 
-        val studentScore = computeRowTotal(targetRow)
+        val studentScore = computeRowTotal(targetRow, targetIndexed?.sheetRowIndex)
 
-        val peerTotals = groupRows.mapNotNull { row -> computeRowTotal(row.cells) }.sorted()
+        val peerTotals = groupRows.mapNotNull { row -> computeRowTotal(row.cells, row.sheetRowIndex) }.sorted()
+
+        val resolvedMaxScore = mapping.pinnedMaxScoreCell
+            ?.let { parseValidScoreCell(readPinnedCell(it, targetIndexed?.sheetRowIndex, matchedName)) }
+            ?.takeIf { it > 0.0 }
+            ?: mapping.maxTotalScore
 
         val groupMedian = percentile(peerTotals, 0.50)
         val groupP25 = percentile(peerTotals, 0.25)
@@ -253,16 +308,20 @@ object CanonicalSheetApplier {
             null
         }
 
-        val rawGradeLabel = mapping.crossTabGradeRef?.let { lookupTabCell(it, targetRow, matchedName) }
+        val rawGradeLabel = mapping.pinnedGradeCell?.let { readPinnedCell(it, targetIndexed?.sheetRowIndex, matchedName) }
             ?.takeIf { it.isNotBlank() }
+            ?: mapping.crossTabGradeRef?.let { lookupTabCell(it, targetRow, matchedName) }
+                ?.takeIf { it.isNotBlank() }
             ?: mapping.gradeColumnIndex?.let { targetRow?.getOrNull(it)?.trim() }.orEmpty()
         val gradeLabel = if (studentIdRegex.matches(rawGradeLabel) || HeuristicSheetSchemaDetector.isFormulaError(rawGradeLabel)) {
             ""
         } else {
             rawGradeLabel
         }
-        val rawAdmission = mapping.crossTabAdmissionRef?.let { lookupTabCell(it, targetRow, matchedName) }
+        val rawAdmission = mapping.pinnedAdmissionCell?.let { readPinnedCell(it, targetIndexed?.sheetRowIndex, matchedName) }
             ?.takeIf { it.isNotBlank() }
+            ?: mapping.crossTabAdmissionRef?.let { lookupTabCell(it, targetRow, matchedName) }
+                ?.takeIf { it.isNotBlank() }
             ?: mapping.admissionColumnIndex?.let { targetRow?.getOrNull(it)?.trim() }.orEmpty()
         val admissionStatus = if (HeuristicSheetSchemaDetector.isFormulaError(rawAdmission)) "" else rawAdmission
         val comments = mapping.commentColumnIndices
@@ -490,10 +549,47 @@ object CanonicalSheetApplier {
             )
         }
 
+        val headerRowsForOptions = rows.take(mapping.headerRowCount.coerceIn(1, 6))
+        val maxColsForOptions = (headerRowsForOptions + rows.drop(mapping.dataStartRow).take(10))
+            .maxOfOrNull { it.size } ?: 0
+        val stackedForOptions = HeuristicSheetSchemaDetector.buildStackedColumnHeaders(headerRowsForOptions, maxColsForOptions)
         val headerPairs = extractHeaderColumns(rows, mapping.headerRowCount)
+        val rawHeaderByCol = headerPairs.toMap()
+        val availableColumnOptions = (0 until maxColsForOptions).mapNotNull { col ->
+            val stacked = stackedForOptions.getOrNull(col)?.trim().orEmpty()
+            val fallbackRaw = rawHeaderByCol[col]?.trim().orEmpty()
+            val label = stacked.ifBlank { fallbackRaw }.ifBlank { "" }
+            val myVal = targetRow?.getOrNull(col)?.trim().orEmpty()
+            if (label.isBlank() && myVal.isBlank()) return@mapNotNull null
+            SheetColumnOption(
+                columnIndex = col,
+                colLetter = SheetCoordUtils.indexToColLetters(col),
+                header = label.ifBlank { "Колонка ${SheetCoordUtils.indexToColLetters(col)}" }.take(64),
+                studentValuePreview = if (studentIdRegex.matches(myVal)) "" else myVal.take(24),
+            )
+        }
         val availableColumns = headerPairs
             .map { it.second }
             .distinct()
+
+        val pinnedCellsSummary = buildList {
+            fun formatPin(roleLabel: String, ref: SheetCellRef): String {
+                val effectiveRow = if (ref.isStudentRowRelative && ref.tabName == null) {
+                    targetIndexed?.sheetRowIndex ?: ref.rowIndex
+                } else {
+                    ref.rowIndex
+                }
+                val a1 = SheetCoordUtils.formatA1(effectiveRow, ref.colIndex).ifBlank { ref.a1Ref }
+                val tabPrefix = ref.tabName?.let { "$it!" }.orEmpty()
+                return "$roleLabel: $tabPrefix$a1"
+            }
+            mapping.pinnedScoreCell?.let { add(formatPin("Балл", it)) }
+            if (mapping.pinnedScoreCell == null && mapping.pinnedSumScoreCells.isNotEmpty()) {
+                add("Сумма: " + mapping.pinnedSumScoreCells.take(3).joinToString("+") { it.a1Ref.ifBlank { SheetCoordUtils.formatA1(it.rowIndex, it.colIndex) } })
+            }
+            mapping.pinnedGradeCell?.let { add(formatPin("Оценка", it)) }
+            mapping.pinnedAdmissionCell?.let { add(formatPin("Допуск", it)) }
+        }.joinToString(" · ")
 
         // Build lossless anonymized raw digest of the student's row with per-column group medians.
         // On wide sheets (>25 cols), prioritize summary/named/subtotal/formula-error columns so all
@@ -542,7 +638,7 @@ object CanonicalSheetApplier {
             matchedStudentDisplay = matchedName,
             matchedGroup = matchedGroup,
             studentScore = studentScore,
-            maxScore = mapping.maxTotalScore,
+            maxScore = resolvedMaxScore,
             gradeLabel = gradeLabel,
             admissionStatus = admissionStatus,
             groupPeerCount = groupRows.size,
@@ -556,6 +652,8 @@ object CanonicalSheetApplier {
             graderComments = comments,
             taskComparisons = taskComparisons,
             availableColumnHeaders = availableColumns,
+            availableColumnOptions = availableColumnOptions,
+            pinnedCellsSummary = pinnedCellsSummary,
             rawStudentRowDigest = rawStudentRowDigest,
             overallColorHex = resolvedOverall?.hexRgb,
             overallColorScore = resolvedOverall?.healthScore,

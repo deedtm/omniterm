@@ -9,6 +9,7 @@ import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.Subject
 import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.core.text.NumberFormatter
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.core.time.DateTimeUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -171,7 +172,7 @@ object CourseBlueprintPromptBuilder {
                                     col.groupMedian?.let { parts += "мед=${fmtNum(it)}" }
                                     col.maxScore?.let { parts += "макс=${fmtNum(it)}" }
                                     if (col.colorBand.isNotBlank()) parts += "цвет=${col.colorBand}"
-                                    appendLine("    ${col.id}: «${maybeMask(col.header, profile, anonymize)}» | ${parts.joinToString(" | ")}")
+                                    appendLine("    ${col.id} [${SheetCoordUtils.indexToColLetters(col.columnIndex)}]: «${maybeMask(col.header, profile, anonymize)}» | ${parts.joinToString(" | ")}")
                                 }
                                 tab.groups.take(maxGroupsPerTab).forEach { grp ->
                                     val parts = mutableListOf<String>()

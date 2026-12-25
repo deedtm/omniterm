@@ -15,6 +15,7 @@ import io.github.deedtm.omniterm.core.privacy.PromptAnonymizer
 import io.github.deedtm.omniterm.core.result.AppError
 import io.github.deedtm.omniterm.core.result.AppResult
 import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.core.text.TokenEstimator
 import io.github.deedtm.omniterm.core.text.VolatileCellFilter
 import io.github.deedtm.omniterm.data.ai.AiJobManager
@@ -48,9 +49,11 @@ import io.github.deedtm.omniterm.data.parser.sheets.PureKotlinXlsxParser
 import io.github.deedtm.omniterm.data.parser.sheets.Rfc4180CsvParser
 import io.github.deedtm.omniterm.data.parser.sheets.ScheduleSubjectImporter
 import io.github.deedtm.omniterm.data.parser.sheets.SheetCatalogBuilder
+import io.github.deedtm.omniterm.data.parser.sheets.SheetCellPinningPromptBuilder
 import io.github.deedtm.omniterm.data.parser.sheets.SheetEventsExtractor
 import io.github.deedtm.omniterm.data.parser.web.WebAndGitParser
 import io.github.deedtm.omniterm.domain.engine.CanonicalSchemaPromptBuilder
+import io.github.deedtm.omniterm.domain.engine.ChecklistDeduplicator
 import io.github.deedtm.omniterm.domain.engine.CourseBlueprintPromptBuilder
 import io.github.deedtm.omniterm.domain.engine.GradeSummaryDiffEngine
 import io.github.deedtm.omniterm.domain.engine.InboxPromptBuilder
@@ -78,17 +81,21 @@ import io.github.deedtm.omniterm.domain.model.MemoryDecayTier
 import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.ProviderType
+import io.github.deedtm.omniterm.domain.model.PinnedCellRole
+import io.github.deedtm.omniterm.domain.model.SheetCellRef
 import io.github.deedtm.omniterm.domain.model.SheetKind
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.SheetSourceCatalog
 import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudentProfile
+import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
 import io.github.deedtm.omniterm.domain.model.Subject
 import io.github.deedtm.omniterm.domain.model.SubjectFactKind
 import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 import io.github.deedtm.omniterm.domain.model.SyncStatus
 import io.github.deedtm.omniterm.domain.model.TaskRetakePolicy
+import io.github.deedtm.omniterm.domain.model.TaskStatus
 import io.github.deedtm.omniterm.domain.model.TokenUsageRecord
 import io.github.deedtm.omniterm.domain.model.TotalScoreMode
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
@@ -209,6 +216,7 @@ class SourceRepositoryImpl(
 
                 dataSourceDao.upsert(updated.toEntity())
                 checklistDao.deleteUndatedAutoImportedBySubject(source.subjectId)
+                cleanupAndDeduplicateChecklist(source.subjectId)
                 if (allowLlmNormalization && updated.type != SourceType.GOOGLE_SHEET_GRADES) {
                     val semanticChanged = updated.contentHash != source.contentHash
                     if (semanticChanged || materialDigestDao.getBySourceId(updated.id)?.toDomain()?.normalizedBy == "DETERMINISTIC") {
@@ -233,15 +241,106 @@ class SourceRepositoryImpl(
         withContext(dispatchers.io) {
             val source = dataSourceDao.getById(sourceId)?.toDomain()
                 ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
-            when (val res = compileSubjectBlueprintWithAi(source.subjectId, "", overrideProvider, overrideModelId)) {
-                is AppResult.Failure -> res
-                is AppResult.Success -> {
-                    val updatedSource = dataSourceDao.getById(sourceId)?.toDomain()
-                    val mapping = updatedSource?.schemaMappingJson?.let {
-                        runCatching { dataJson.decodeFromString<SheetSchemaMapping>(it) }.getOrNull()
-                    } ?: SheetSchemaMapping()
-                    AppResult.Success(mapping)
+            val subject = subjectDao.getById(source.subjectId)?.toDomain()
+            val profile = preferencesStore.observeProfile().first()
+            val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
+            val config = preferencesStore.observeLlmConfig().first()
+            val modelId = overrideModelId?.takeIf { it.isNotBlank() }
+                ?: config.selectedModelByProvider[providerType]?.takeIf { it.isNotBlank() }
+                ?: providerType.defaultModels.firstOrNull().orEmpty()
+
+            aiJobManager.runExclusive(
+                kind = AiJobKind.SHEET_SCHEMA_INFERENCE,
+                label = "Разбор ячеек: ${source.title}",
+                provider = providerType,
+                modelId = modelId,
+                summarizeSuccess = { m ->
+                    val scoreRef = m.pinnedScoreCell?.a1Ref ?: m.pinnedSumScoreCells.firstOrNull()?.a1Ref
+                    val gradeRef = m.pinnedGradeCell?.a1Ref
+                    listOfNotNull(scoreRef?.let { "Балл $it" }, gradeRef?.let { "Оценка $it" })
+                        .joinToString(" · ")
+                        .ifBlank { "Ячейки закреплены" }
+                },
+            ) {
+                val fetched = runCatching {
+                    fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+                }.getOrElse { ex ->
+                    return@runExclusive AppResult.Failure(AppError.Network(ex.message ?: "Ошибка загрузки таблицы"))
                 }
+                val baseline = HeuristicSheetSchemaDetector.detect(
+                    rows = fetched.rows,
+                    userFullName = profile.fullName,
+                    userGroupCode = profile.groupCode,
+                ).let {
+                    if (source.type == SourceType.GOOGLE_SHEET_SYLLABUS) it.copy(sheetKind = SheetKind.SYLLABUS_TABLE) else it
+                }
+                val compact = providerType.isLocal
+                val anonymizeCloud = profile.anonymizeCloudPrompts && !providerType.isLocal
+                val (sysPrompt, usrPrompt) = SheetCellPinningPromptBuilder.build(
+                    sourceTitle = source.title,
+                    primaryTabName = fetched.selectedTab ?: source.selectedTab ?: "Основной лист",
+                    primaryRows = fetched.rows,
+                    primaryColors = fetched.cellColors,
+                    secondaryTabs = fetched.secondaryTabs,
+                    sampleFormulasByCol = fetched.sampleFormulasByCol,
+                    profile = profile,
+                    subject = subject,
+                    anonymize = anonymizeCloud,
+                    compactMode = compact,
+                )
+                val maxTokens = if (compact) 512 else 1024
+                val response = when (val res = llm.completeJson(sysPrompt, usrPrompt, modelId, maxOutputTokens = maxTokens)) {
+                    is AppResult.Failure -> return@runExclusive res
+                    is AppResult.Success -> res.value
+                }
+                val now = DateTimeUtils.currentEpochMillis()
+                val usedModel = response.modelUsed.ifBlank { modelId }
+                tokenUsageDao.insert(
+                    TokenUsageRecord(
+                        id = Uuid.random().toString(),
+                        timestampEpochMs = now,
+                        providerId = providerType.name,
+                        modelId = usedModel,
+                        operation = "SHEET_CELL_PIN",
+                        promptTokens = response.promptTokens,
+                        cachedPromptTokens = response.cachedPromptTokens,
+                        completionTokens = response.completionTokens,
+                        estimatedCostUsd = TokenEstimator.estimateCostUsd(
+                            modelId = usedModel,
+                            promptTokens = response.promptTokens,
+                            cachedPromptTokens = response.cachedPromptTokens,
+                            completionTokens = response.completionTokens,
+                        ),
+                    ).toEntity(),
+                )
+                val (pinnedMapping, parseErr) = JsonExtractor.parseCellPinnedMappingWithError(
+                    rawContent = response.content,
+                    baseline = baseline,
+                    primaryRows = fetched.rows,
+                    secondaryTabs = fetched.secondaryTabs,
+                    userFullName = profile.fullName,
+                    primaryTabName = fetched.selectedTab ?: source.selectedTab,
+                )
+                if (pinnedMapping == null) {
+                    logger.error(
+                        "SheetCellPin",
+                        "Не удалось разобрать координаты ячеек «${source.title}» от ${providerType.name}/$usedModel: ${parseErr ?: "пусто"}",
+                        response.content.take(1200),
+                    )
+                    return@runExclusive AppResult.Failure(
+                        AppError.Parse("Модель не смогла закрепить ячейки таблицы (подробности в журнале)"),
+                    )
+                }
+                applyMappingAndPersist(
+                    source = source,
+                    fetched = fetched,
+                    mapping = pinnedMapping,
+                    profile = profile,
+                    now = now,
+                    forceAiReevaluate = false,
+                    allowAiSheetEvaluation = false,
+                )
+                AppResult.Success(pinnedMapping)
             }
         }
 
@@ -257,7 +356,78 @@ class SourceRepositoryImpl(
         }.getOrElse {
             return@withContext AppResult.Failure(AppError.Network(it.message ?: "Ошибка загрузки таблицы"))
         }
-        val manual = mapping.copy(generatedBy = "MANUAL")
+        val detectedStudentRow = findStudentRowIndex(fetched.rows, mapping.nameColumnIndex, profile.fullName)
+            ?: mapping.studentRowIndex?.takeIf { it in fetched.rows.indices }
+        val resolvedMode = when {
+            mapping.pinnedScoreCell != null -> TotalScoreMode.SINGLE_COLUMN
+            mapping.totalScoreColumnIndex != null -> TotalScoreMode.SINGLE_COLUMN
+            mapping.sumScoreColumnIndices.isNotEmpty() -> TotalScoreMode.SUM_OF_COLUMNS
+            else -> TotalScoreMode.NONE
+        }
+        val manualPinnedScore = mapping.pinnedScoreCell
+        val manualTotalCol = mapping.totalScoreColumnIndex
+        val manualPinnedGrade = mapping.pinnedGradeCell
+        val manualGradeCol = mapping.gradeColumnIndex
+        val manualPinnedAdm = mapping.pinnedAdmissionCell
+        val manualAdmCol = mapping.admissionColumnIndex
+        val syncedScorePin = when {
+            manualPinnedScore != null &&
+                manualPinnedScore.colIndex == manualTotalCol &&
+                manualPinnedScore.tabName == null -> manualPinnedScore
+            manualPinnedScore != null && manualTotalCol == null -> manualPinnedScore
+            manualTotalCol != null && detectedStudentRow != null -> SheetCellRef(
+                tabName = null,
+                rowIndex = detectedStudentRow,
+                colIndex = manualTotalCol,
+                a1Ref = SheetCoordUtils.formatA1(detectedStudentRow, manualTotalCol),
+                label = "Балл",
+                role = PinnedCellRole.TOTAL_SCORE,
+                isStudentRowRelative = true,
+            )
+            else -> null
+        }
+        val syncedGradePin = when {
+            manualPinnedGrade != null &&
+                manualPinnedGrade.colIndex == manualGradeCol &&
+                manualPinnedGrade.tabName == null -> manualPinnedGrade
+            manualGradeCol != null && detectedStudentRow != null -> SheetCellRef(
+                tabName = null,
+                rowIndex = detectedStudentRow,
+                colIndex = manualGradeCol,
+                a1Ref = SheetCoordUtils.formatA1(detectedStudentRow, manualGradeCol),
+                label = "Оценка",
+                role = PinnedCellRole.GRADE,
+                isStudentRowRelative = true,
+            )
+            else -> null
+        }
+        val syncedAdmissionPin = when {
+            manualPinnedAdm != null &&
+                manualPinnedAdm.colIndex == manualAdmCol &&
+                manualPinnedAdm.tabName == null -> manualPinnedAdm
+            manualAdmCol != null && detectedStudentRow != null -> SheetCellRef(
+                tabName = null,
+                rowIndex = detectedStudentRow,
+                colIndex = manualAdmCol,
+                a1Ref = SheetCoordUtils.formatA1(detectedStudentRow, manualAdmCol),
+                label = "Допуск",
+                role = PinnedCellRole.ADMISSION,
+                isStudentRowRelative = true,
+            )
+            else -> null
+        }
+        val clearStaleCrossTabScores = mapping.totalScoreColumnIndex != null
+        val manual = mapping.copy(
+            totalScoreMode = resolvedMode,
+            sumScoreColumnIndices = if (clearStaleCrossTabScores) emptyList() else mapping.sumScoreColumnIndices,
+            crossTabScoreRefs = if (clearStaleCrossTabScores) emptyList() else mapping.crossTabScoreRefs,
+            studentRowIndex = detectedStudentRow,
+            pinnedScoreCell = syncedScorePin,
+            pinnedSumScoreCells = if (clearStaleCrossTabScores) emptyList() else mapping.pinnedSumScoreCells,
+            pinnedGradeCell = syncedGradePin,
+            pinnedAdmissionCell = syncedAdmissionPin,
+            generatedBy = "MANUAL",
+        )
         val summary = applyMappingAndPersist(source, fetched, manual, profile, DateTimeUtils.currentEpochMillis())
         AppResult.Success(summary)
     }
@@ -622,6 +792,10 @@ class SourceRepositoryImpl(
             val anonymizeCloud = profile.anonymizeCloudPrompts && !providerType.isLocal
             ensureLegacyFactsMigrated(subjects, now)
             val allMemories = subjectMemoryDao.getAllActive().map { it.toDomain() }
+            val allDeadlinesBySubject = checklistDao.getAllOnce()
+                .map { it.toDomain() }
+                .filter { it.status != TaskStatus.DONE }
+                .groupBy { it.subjectId }
             val (sysPrompt, usrPrompt) = InboxPromptBuilder.build(
                 profile = profile,
                 subjects = subjects,
@@ -632,6 +806,7 @@ class SourceRepositoryImpl(
                 anonymize = anonymizeCloud,
                 memoryBySubjectId = allMemories.groupBy { it.subjectId },
                 todayEpochDay = today.toEpochDays(),
+                upcomingDeadlinesBySubjectId = allDeadlinesBySubject,
             )
 
             val maxTokens = if (providerType.isLocal) 600 else 2200
@@ -1019,22 +1194,42 @@ class SourceRepositoryImpl(
                     if (dueEpoch != null && dueEpoch < todayEpochDay) {
                         continue
                     }
-                    checklistDao.upsertAll(
-                        listOf(
-                            ChecklistItemEntity(
-                                id = Uuid.random().toString(),
-                                subjectId = subject.id,
-                                sourceId = null,
-                                title = p.title,
-                                kind = p.taskKind.name,
-                                dueEpochDay = dueEpoch,
-                                hasLatePenalty = p.hasLatePenalty,
-                                maxLateWeeks = null,
-                                status = "TODO",
-                                sortOrder = 0,
-                            ),
-                        ),
+                    val existingForSubject = checklistDao.getBySubjectOnce(subject.id).map { it.toDomain() }
+                    val candidate = StudyChecklistItem(
+                        id = Uuid.random().toString(),
+                        subjectId = subject.id,
+                        sourceId = null,
+                        title = p.title,
+                        kind = p.taskKind,
+                        dueEpochDay = dueEpoch,
+                        hasLatePenalty = p.hasLatePenalty,
+                        maxLateWeeks = null,
+                        status = TaskStatus.TODO,
+                        sortOrder = 0,
                     )
+                    val matchingExisting = ChecklistDeduplicator.findMatchingExisting(
+                        candidate = candidate,
+                        existingForSubject = existingForSubject,
+                        subjectName = subject.name,
+                    )
+                    if (matchingExisting != null) {
+                        if (matchingExisting.status == TaskStatus.TODO &&
+                            ((p.hasLatePenalty && !matchingExisting.hasLatePenalty) ||
+                                (matchingExisting.dueEpochDay == null && dueEpoch != null))
+                        ) {
+                            checklistDao.upsertAll(
+                                listOf(
+                                    matchingExisting.copy(
+                                        hasLatePenalty = matchingExisting.hasLatePenalty || p.hasLatePenalty,
+                                        dueEpochDay = matchingExisting.dueEpochDay ?: dueEpoch,
+                                    ).toEntity(),
+                                ),
+                            )
+                        }
+                        applied++
+                        continue
+                    }
+                    checklistDao.upsertAll(listOf(candidate.toEntity()))
                     recordChange(
                         subjectId = subject.id,
                         subjectName = subject.name,
@@ -1161,6 +1356,7 @@ class SourceRepositoryImpl(
             changeEventDao.insertAll(newChangeEvents.map { it.toEntity() })
             changeEventDao.trimExcess()
         }
+        cleanupAndDeduplicateChecklist()
         AppResult.Success(applied)
     }
 
@@ -1380,6 +1576,7 @@ class SourceRepositoryImpl(
             events = finalBlueprint.upcomingEvents,
             today = today,
         )
+        cleanupAndDeduplicateChecklist(updatedSubject.id)
 
         return AppResult.Success(finalBlueprint)
     }
@@ -1666,16 +1863,29 @@ class SourceRepositoryImpl(
         val status: SyncStatus
 
         if (existingMapping != null) {
+            val isUserOrAiPinned = existingMapping.generatedBy == "MANUAL" || existingMapping.generatedBy == "AI_CELL_PINNED"
             val newFp = HeuristicSheetSchemaDetector.computeHeaderFingerprint(
                 fetched.rows,
                 existingMapping.headerRowCount,
             )
-            val existingPoisoned = existingMapping.generatedBy != "MANUAL" &&
+            val existingPoisoned = !isUserOrAiPinned &&
                 isCachedMappingPoisoned(existingMapping, fetched.rows, heuristic)
-            if (existingMapping.generatedBy == "MANUAL" ||
-                (existingMapping.generatedBy != "HEURISTIC" &&
-                    existingMapping.headerFingerprint == newFp &&
-                    !existingPoisoned)
+            if (isUserOrAiPinned) {
+                val pinnedValid = arePinnedCellsStillValid(existingMapping, fetched.rows, fetched.secondaryTabs)
+                if (pinnedValid) {
+                    chosenMapping = existingMapping
+                    status = SyncStatus.SYNCED
+                } else {
+                    chosenMapping = heuristic.copy(
+                        useColorBasedEvaluation = existingMapping.useColorBasedEvaluation,
+                        sheetNotes = existingMapping.sheetNotes,
+                        extractedEvents = existingMapping.extractedEvents,
+                    )
+                    status = SyncStatus.NEEDS_SCHEMA_REVIEW
+                }
+            } else if (existingMapping.generatedBy != "HEURISTIC" &&
+                existingMapping.headerFingerprint == newFp &&
+                !existingPoisoned
             ) {
                 chosenMapping = existingMapping
                 status = SyncStatus.SYNCED
@@ -1944,6 +2154,7 @@ class SourceRepositoryImpl(
             allowAiSheetEvaluation &&
             sheetNeedsAi &&
             mapping.generatedBy != "MANUAL" &&
+            mapping.generatedBy != "AI_CELL_PINNED" &&
             mapping.sheetKind == SheetKind.GRADE_TABLE &&
             groupSlice.hasStudentRow &&
             groupSlice.sliceText.isNotBlank()
@@ -2013,6 +2224,7 @@ class SourceRepositoryImpl(
             sourceTitle = source.title,
             tabName = fetched.selectedTab,
             today = today,
+            headerRowCount = mapping.headerRowCount,
         )
 
         fetched.secondaryTabs.forEach { (tabName, tabPair) ->
@@ -2068,6 +2280,8 @@ class SourceRepositoryImpl(
 
         val summary = baseSummary.copy(
             availableColumnHeaders = (baseSummary.availableColumnHeaders + extraColumnHeaders).distinct(),
+            availableColumnOptions = baseSummary.availableColumnOptions,
+            pinnedCellsSummary = baseSummary.pinnedCellsSummary,
             extraTabsSummary = extraSummaries,
             studentRank = roster?.currentUserRank ?: baseSummary.studentRank,
             lastSyncedEpochMs = now,
@@ -2216,44 +2430,120 @@ class SourceRepositoryImpl(
         events: List<ExtractedSheetEvent>,
         today: LocalDate,
     ) {
+        val subjectName = subjectDao.getById(subjectId)?.name.orEmpty()
         val minEpoch = today.minus(DatePeriod(days = 3)).toEpochDays()
-        val existing = checklistDao.getBySourceId(sourceId)
-        val preservedNonTodoByKey = existing
+        val existingForSource = checklistDao.getBySourceId(sourceId)
+        val preservedNonTodoByKey = existingForSource
             .filter { it.status != "TODO" }
             .associateBy { "${it.title.lowercase().trim()}|${it.dueEpochDay}" }
 
         checklistDao.deletePendingBySource(sourceId)
 
-        val deduped = linkedMapOf<String, Pair<ExtractedSheetEvent, Long>>()
+        val existingOther = checklistDao.getBySubjectOnce(subjectId)
+            .filter { it.sourceId != sourceId || it.status != "TODO" }
+            .map { it.toDomain() }
+            .toMutableList()
+
+        val candidates = mutableListOf<StudyChecklistItem>()
         for (ev in events) {
             val dueEpoch = ev.dueIsoDate?.let { raw ->
                 runCatching { LocalDate.parse(raw).toEpochDays() }.getOrNull()
             } ?: continue // Strictly require real dates for auto-extracted events
             if (dueEpoch < minEpoch) continue
             val key = "${ev.title.lowercase().trim()}|$dueEpoch"
-            if (!deduped.containsKey(key)) {
-                deduped[key] = ev to dueEpoch
-            }
-        }
-        if (deduped.isEmpty()) return
-
-        val entities = deduped.entries.mapIndexed { idx, (key, pair) ->
-            val (ev, dueEpoch) = pair
             val preserved = preservedNonTodoByKey[key]
-            ChecklistItemEntity(
+            val candidate = StudyChecklistItem(
                 id = preserved?.id ?: "sheet_${sourceId}_${ContentHasher.sha256(key).take(12)}",
                 subjectId = subjectId,
                 sourceId = sourceId,
                 title = ev.title,
-                kind = ev.kind.name,
+                kind = ev.kind,
                 dueEpochDay = dueEpoch,
                 hasLatePenalty = preserved?.hasLatePenalty ?: false,
                 maxLateWeeks = preserved?.maxLateWeeks,
-                status = preserved?.status ?: "TODO",
-                sortOrder = idx,
+                status = if (preserved?.status == "DONE") TaskStatus.DONE else TaskStatus.TODO,
+                sortOrder = candidates.size,
             )
+            if (ChecklistDeduplicator.isBogusDecimalSheetTask(candidate)) continue
+            if (ChecklistDeduplicator.findMatchingExisting(candidate, existingOther, subjectName) != null) continue
+            if (ChecklistDeduplicator.findMatchingExisting(candidate, candidates, subjectName) != null) continue
+            candidates.add(candidate)
         }
-        checklistDao.upsertAll(entities)
+        if (candidates.isEmpty()) return
+
+        checklistDao.upsertAll(candidates.map { it.toEntity() })
+    }
+
+    private suspend fun cleanupAndDeduplicateChecklist(subjectId: String? = null) {
+        val subjectNames = subjectDao.getActiveSubjects().associate { it.id to it.name }
+        val rows = if (subjectId != null) {
+            checklistDao.getBySubjectOnce(subjectId)
+        } else {
+            checklistDao.getAllOnce()
+        }.map { it.toDomain() }
+        val dedup = ChecklistDeduplicator.deduplicate(rows, subjectNames)
+        if (dedup.updatedWinners.isNotEmpty()) {
+            checklistDao.upsertAll(dedup.updatedWinners.map { it.toEntity() })
+        }
+        if (dedup.removedIds.isNotEmpty()) {
+            dedup.removedIds.chunked(100).forEach { chunk ->
+                checklistDao.deleteByIds(chunk)
+            }
+        }
+    }
+
+    private fun findStudentRowIndex(
+        rows: List<List<String>>,
+        nameCol: Int,
+        userFullName: String,
+    ): Int? {
+        if (userFullName.isBlank()) return null
+        val cols = (listOf(nameCol) + (0..3)).distinct().filter { it >= 0 }
+        var bestIdx: Int? = null
+        var bestScore = 0.0
+        for (rIdx in rows.indices) {
+            for (c in cols) {
+                val cell = rows[rIdx].getOrNull(c)?.trim().orEmpty()
+                if (cell.isEmpty()) continue
+                val sc = FuzzyNameMatcher.matchScore(userFullName, cell)
+                if (sc > bestScore) {
+                    bestScore = sc
+                    bestIdx = rIdx
+                }
+            }
+        }
+        return if (bestScore >= 0.82) bestIdx else null
+    }
+
+    private fun arePinnedCellsStillValid(
+        mapping: SheetSchemaMapping,
+        primaryRows: List<List<String>>,
+        secondaryTabs: Map<String, Pair<List<List<String>>, List<List<String?>>>>,
+    ): Boolean {
+        val refs = buildList {
+            mapping.pinnedScoreCell?.let { add(it) }
+            addAll(mapping.pinnedSumScoreCells)
+            mapping.pinnedGradeCell?.let { add(it) }
+            mapping.pinnedAdmissionCell?.let { add(it) }
+        }
+        if (refs.isEmpty()) {
+            // Legacy manual column-only mapping without pinned cell refs
+            val col = mapping.totalScoreColumnIndex ?: mapping.gradeColumnIndex ?: return true
+            return primaryRows.any { it.size > col }
+        }
+        return refs.any { ref ->
+            val refTab = ref.tabName
+            val tabRows = if (refTab.isNullOrBlank()) {
+                primaryRows
+            } else {
+                secondaryTabs.entries.firstOrNull { (t, _) ->
+                    t.equals(refTab, ignoreCase = true) || t.contains(refTab, ignoreCase = true)
+                }?.value?.first.orEmpty()
+            }
+            if (tabRows.isEmpty() || ref.rowIndex !in tabRows.indices) return@any false
+            val cell = tabRows[ref.rowIndex].getOrNull(ref.colIndex)?.trim().orEmpty()
+            !HeuristicSheetSchemaDetector.isFormulaError(cell)
+        }
     }
 
     private fun formatCompactNumber(value: Double): String {

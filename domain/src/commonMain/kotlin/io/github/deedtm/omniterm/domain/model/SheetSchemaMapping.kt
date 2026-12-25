@@ -16,6 +16,26 @@ enum class TotalScoreMode {
 }
 
 @Serializable
+enum class PinnedCellRole {
+    TOTAL_SCORE,
+    MAX_SCORE,
+    GRADE,
+    ADMISSION,
+    EXTRA_METRIC,
+}
+
+@Serializable
+data class SheetCellRef(
+    val tabName: String? = null,
+    val rowIndex: Int,
+    val colIndex: Int,
+    val a1Ref: String = "",
+    val label: String = "",
+    val role: PinnedCellRole = PinnedCellRole.TOTAL_SCORE,
+    val isStudentRowRelative: Boolean = true,
+)
+
+@Serializable
 data class TabColumnRef(
     val tabName: String? = null,
     val columnIndex: Int,
@@ -68,4 +88,17 @@ data class SheetSchemaMapping(
     val extractedEvents: List<ExtractedSheetEvent> = emptyList(),
     val headerFingerprint: String = "",
     val generatedBy: String = "HEURISTIC",
-)
+    val studentRowIndex: Int? = null,
+    val pinnedScoreCell: SheetCellRef? = null,
+    val pinnedSumScoreCells: List<SheetCellRef> = emptyList(),
+    val pinnedMaxScoreCell: SheetCellRef? = null,
+    val pinnedGradeCell: SheetCellRef? = null,
+    val pinnedAdmissionCell: SheetCellRef? = null,
+    val pinnedExtraCells: List<SheetCellRef> = emptyList(),
+) {
+    val hasPinnedCells: Boolean
+        get() = pinnedScoreCell != null ||
+            pinnedSumScoreCells.isNotEmpty() ||
+            pinnedGradeCell != null ||
+            pinnedAdmissionCell != null
+}

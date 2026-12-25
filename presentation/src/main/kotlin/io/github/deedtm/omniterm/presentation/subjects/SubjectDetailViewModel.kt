@@ -23,6 +23,7 @@ import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.MetricHistoryPoint
 import io.github.deedtm.omniterm.domain.model.MetricPaceForecast
 import io.github.deedtm.omniterm.domain.model.ProviderType
+import io.github.deedtm.omniterm.domain.model.SheetColumnOption
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudentProfile
@@ -74,6 +75,8 @@ data class SubjectDetailUiState(
     val groupRostersBySourceId: Map<String, GroupRosterSnapshot> = emptyMap(),
     val metricForecasts: Map<String, MetricPaceForecast> = emptyMap(),
     val availableColumnsBySourceId: Map<String, List<String>> = emptyMap(),
+    val availableColumnOptionsBySourceId: Map<String, List<SheetColumnOption>> = emptyMap(),
+    val pinnedSummaryBySourceId: Map<String, String> = emptyMap(),
     val effectiveBlueprint: CourseBlueprint = CourseBlueprint(),
     val isBlueprintAiCompiled: Boolean = false,
     val llmConfig: LlmProviderConfig = LlmProviderConfig(),
@@ -217,6 +220,8 @@ class SubjectDetailViewModel(
             groupRostersBySourceId = rostersBySrc,
             metricForecasts = forecasts,
             availableColumnsBySourceId = p.grades.associate { it.sourceId to it.availableColumnHeaders },
+            availableColumnOptionsBySourceId = p.grades.associate { it.sourceId to it.availableColumnOptions },
+            pinnedSummaryBySourceId = p.grades.associate { it.sourceId to it.pinnedCellsSummary },
             effectiveBlueprint = blueprint,
             isBlueprintAiCompiled = subj?.rules?.blueprint?.let { it.generatedBy != "HEURISTIC" && it.version >= 2 } == true,
             llmConfig = llmCfg,

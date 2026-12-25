@@ -63,29 +63,47 @@ object GroupRosterExtractor {
             ?.takeIf { it.isNotBlank() }
             ?: userGroupCode
 
-        val totalCol = mapping.totalScoreColumnIndex
+        val isPinnedOrManual = mapping.generatedBy == "MANUAL" || mapping.generatedBy == "AI_CELL_PINNED"
+        val totalCol = mapping.pinnedScoreCell?.takeIf { it.tabName.isNullOrBlank() }?.colIndex
+            ?: mapping.totalScoreColumnIndex
+        val gradeCol = mapping.pinnedGradeCell?.takeIf { it.tabName.isNullOrBlank() }?.colIndex
+            ?: mapping.gradeColumnIndex
+        val admCol = mapping.pinnedAdmissionCell?.takeIf { it.tabName.isNullOrBlank() }?.colIndex
+            ?: mapping.admissionColumnIndex
         val validSingleTotalCol = totalCol?.takeIf { col ->
             val sample = groupRows.mapNotNull { (_, c) -> parseValidScore(c.getOrNull(col)) }
-            sample.isNotEmpty() && sample.distinct().size > 1 && !isStudentIdColumn(groupRows.map { it.second }, col)
+            sample.isNotEmpty() && (isPinnedOrManual || sample.distinct().size > 1) && !isStudentIdColumn(groupRows.map { it.second }, col)
         }
 
         val totalTasksCount = mapping.taskColumns.size
         val rawEntries = groupRows.map { (sheetIdx, cells) ->
             val name = cells.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
             val isMe = sheetIdx == targetSheetIdx
+            val pinnedScore = mapping.pinnedScoreCell
             val totalScore = when (mapping.totalScoreMode) {
-                TotalScoreMode.NONE -> null
-                TotalScoreMode.SUM_OF_COLUMNS -> sumColumns(cells, mapping.sumScoreColumnIndices)
-                    ?: inferTaskSum(cells, mapping)
+                TotalScoreMode.NONE -> if (pinnedScore != null && pinnedScore.tabName.isNullOrBlank()) {
+                    parseValidScore(cells.getOrNull(pinnedScore.colIndex))
+                } else {
+                    null
+                }
+                TotalScoreMode.SUM_OF_COLUMNS -> {
+                    val cols = mapping.pinnedSumScoreCells
+                        .filter { it.tabName.isNullOrBlank() }
+                        .map { it.colIndex }
+                        .ifEmpty { mapping.sumScoreColumnIndices }
+                    sumColumns(cells, cols) ?: if (isPinnedOrManual) null else inferTaskSum(cells, mapping)
+                }
                 TotalScoreMode.SINGLE_COLUMN -> if (validSingleTotalCol != null) {
                     parseValidScore(cells.getOrNull(validSingleTotalCol))
+                } else if (isPinnedOrManual) {
+                    null
                 } else {
                     sumColumns(cells, mapping.sumScoreColumnIndices) ?: inferTaskSum(cells, mapping)
                 }
             }
-            val gradeRaw = mapping.gradeColumnIndex?.let { cells.getOrNull(it)?.trim() }.orEmpty()
+            val gradeRaw = gradeCol?.let { cells.getOrNull(it)?.trim() }.orEmpty()
             val gradeLabel = if (studentIdRegex.matches(gradeRaw) || HeuristicSheetSchemaDetector.isFormulaError(gradeRaw)) "" else gradeRaw
-            val admRaw = mapping.admissionColumnIndex?.let { cells.getOrNull(it)?.trim() }.orEmpty()
+            val admRaw = admCol?.let { cells.getOrNull(it)?.trim() }.orEmpty()
             val admissionStatus = if (HeuristicSheetSchemaDetector.isFormulaError(admRaw)) "" else admRaw
             val doneTasks = mapping.taskColumns.count { t -> isCompletedCell(cells.getOrNull(t.columnIndex).orEmpty()) }
             val colorHex = validSingleTotalCol?.let { col ->

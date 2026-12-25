@@ -28,7 +28,7 @@ data class BatchExamParseEntry(
 object ExamDateParser {
 
     private val isoDateRegex = Regex("""\b(\d{4})-(\d{1,2})-(\d{1,2})\b""")
-    private val dmyRegex = Regex("""\b(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b""")
+    private val dmyRegex = Regex("""\b(\d{1,2})([./-])(\d{1,2})(?:[./-](\d{2,4}))?\b""")
     private val ruMonthRegex = Regex(
         """\b(\d{1,2})\s+([а-яёa-z]{3,12})(?:\s+(\d{4}))?(?:\s*г\.?)?""",
         RegexOption.IGNORE_CASE,
@@ -146,18 +146,30 @@ object ExamDateParser {
             }
         }
 
-        dmyRegex.find(text)?.let { m ->
-            val d = m.groupValues[1].toIntOrNull()
-            val mon = m.groupValues[2].toIntOrNull()
-            val yRaw = m.groupValues[3].toIntOrNull()
+        for (m in dmyRegex.findAll(text)) {
+            val startIdx = m.range.first
+            if (startIdx > 0) {
+                val prev = text[startIdx - 1]
+                // Skip fragments preceded by decimal/comma digits or negative sign (e.g. "-1.05", "1,05")
+                if (prev == ',' || prev == '.' || prev == '-' || prev.isDigit()) continue
+            }
+            val d = m.groupValues[1].toIntOrNull() ?: continue
+            val sep = m.groupValues[2]
+            val monRaw = m.groupValues[3]
+            val mon = monRaw.toIntOrNull() ?: continue
+            val yStr = m.groupValues[4]
+            val yRaw = yStr.toIntOrNull()
+            // Reject decimal scores like "1.5", "1.0", "2.5", "10.5" and fractions like "1/5", "3/5"
+            if (yRaw == null) {
+                if (sep == "." && monRaw.length == 1) continue
+                if (sep == "/" && monRaw.length == 1 && d <= 12) continue
+            }
             val y = when {
                 yRaw == null -> null
                 yRaw < 100 -> 2000 + yRaw
                 else -> yRaw
             }
-            if (d != null && mon != null) {
-                resolveYearAndDate(d, mon, y, referenceDate)?.let { return it to m.range }
-            }
+            resolveYearAndDate(d, mon, y, referenceDate)?.let { return it to m.range }
         }
 
         return null

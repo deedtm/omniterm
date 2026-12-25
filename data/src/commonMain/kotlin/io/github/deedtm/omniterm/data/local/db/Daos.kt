@@ -101,6 +101,15 @@ interface ChecklistDao {
 
     @Query("SELECT * FROM checklist_items WHERE sourceId = :sourceId")
     suspend fun getBySourceId(sourceId: String): List<ChecklistItemEntity>
+
+    @Query("SELECT * FROM checklist_items WHERE subjectId = :subjectId")
+    suspend fun getBySubjectOnce(subjectId: String): List<ChecklistItemEntity>
+
+    @Query("SELECT * FROM checklist_items")
+    suspend fun getAllOnce(): List<ChecklistItemEntity>
+
+    @Query("DELETE FROM checklist_items WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 }
 
 @Dao

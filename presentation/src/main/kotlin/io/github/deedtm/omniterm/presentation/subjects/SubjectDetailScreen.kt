@@ -424,6 +424,8 @@ fun SubjectDetailScreen(
             source = src,
             initialMapping = existing,
             availableColumns = state.availableColumnsBySourceId[src.id].orEmpty(),
+            availableColumnOptions = state.availableColumnOptionsBySourceId[src.id].orEmpty(),
+            pinnedCellsSummary = state.pinnedSummaryBySourceId[src.id].orEmpty(),
             onDismiss = { mappingEditSource = null },
             onSaveManual = { updated ->
                 viewModel.saveManualSchemaMapping(src.id, updated)

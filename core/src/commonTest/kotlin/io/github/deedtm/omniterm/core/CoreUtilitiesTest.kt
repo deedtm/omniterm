@@ -7,6 +7,7 @@ import io.github.deedtm.omniterm.core.text.ExamDateParser
 import io.github.deedtm.omniterm.core.text.ExamSubjectCandidate
 import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
 import io.github.deedtm.omniterm.core.text.MojibakeRepairer
+import io.github.deedtm.omniterm.core.text.SheetCoordUtils
 import io.github.deedtm.omniterm.core.text.TokenEstimator
 import io.github.deedtm.omniterm.core.text.VolatileCellFilter
 import kotlinx.datetime.LocalDate
@@ -172,5 +173,54 @@ class CoreUtilitiesTest {
         assertEquals("2026-12-08", io.github.deedtm.omniterm.core.time.DateTimeUtils.formatIsoDate(epochDay))
         assertEquals("08.12.2026", io.github.deedtm.omniterm.core.time.DateTimeUtils.formatRuDate(epochDay))
         assertEquals(2, io.github.deedtm.omniterm.core.time.DateTimeUtils.isoDayOfWeek(epochDay))
+    }
+
+    @Test
+    fun `sheet coord utils converts letters indices and A1 refs accurately`() {
+        assertEquals("A", SheetCoordUtils.indexToColLetters(0))
+        assertEquals("Z", SheetCoordUtils.indexToColLetters(25))
+        assertEquals("AA", SheetCoordUtils.indexToColLetters(26))
+        assertEquals("AQ", SheetCoordUtils.indexToColLetters(42))
+        assertEquals("DR", SheetCoordUtils.indexToColLetters(121))
+        assertEquals("DS", SheetCoordUtils.indexToColLetters(122))
+        assertEquals("", SheetCoordUtils.indexToColLetters(-1))
+
+        assertEquals(0, SheetCoordUtils.colLettersToIndex("A"))
+        assertEquals(42, SheetCoordUtils.colLettersToIndex("aq"))
+        assertEquals(121, SheetCoordUtils.colLettersToIndex("DR"))
+        assertEquals(122, SheetCoordUtils.colLettersToIndex("DS"))
+        assertNull(SheetCoordUtils.colLettersToIndex(""))
+        assertNull(SheetCoordUtils.colLettersToIndex("A1"))
+
+        assertEquals("DR7", SheetCoordUtils.formatA1(6, 121))
+        assertEquals(6 to 121, SheetCoordUtils.parseA1("DR7"))
+        assertEquals(6 to 122, SheetCoordUtils.parseA1("\$DS\$7"))
+        assertEquals(2 to 1, SheetCoordUtils.parseA1("b3"))
+        assertNull(SheetCoordUtils.parseA1("DR0"))
+        assertNull(SheetCoordUtils.parseA1("invalid"))
+    }
+
+    @Test
+    fun `exam date parser rejects decimal scores and fractions without year`() {
+        val ref = LocalDate(2026, 12, 26)
+
+        // Student decimal scores / fractions must NEVER parse as May 1 or similar dates
+        assertNull(ExamDateParser.parseSingleDate("1.5", ref))
+        assertNull(ExamDateParser.parseSingleDate("1.0", ref))
+        assertNull(ExamDateParser.parseSingleDate("0.5", ref))
+        assertNull(ExamDateParser.parseSingleDate("2.5", ref))
+        assertNull(ExamDateParser.parseSingleDate("10.5", ref))
+        assertNull(ExamDateParser.parseSingleDate("1/5", ref))
+        assertNull(ExamDateParser.parseSingleDate("3/5", ref))
+        assertNull(ExamDateParser.parseSingleDate("Домашнее задание №5 · 1.0 · 1.5", ref))
+
+        // Valid Russian dates and explicit-year dates must still parse cleanly
+        assertEquals(LocalDate(2027, 1, 15), ExamDateParser.parseSingleDate("15.01", ref))
+        assertEquals(LocalDate(2027, 5, 1), ExamDateParser.parseSingleDate("01.05", ref))
+        assertEquals(LocalDate(2027, 5, 5), ExamDateParser.parseSingleDate("5.05", ref))
+        assertEquals(LocalDate(2026, 12, 22), ExamDateParser.parseSingleDate("22.12", ref))
+        assertEquals(LocalDate(2027, 5, 1), ExamDateParser.parseSingleDate("1.5.2027", ref))
+        // Skips decimal score "1.5" and picks real date "22.12"
+        assertEquals(LocalDate(2026, 12, 22), ExamDateParser.parseSingleDate("Балл 1.5, сдача 22.12", ref))
     }
 }

@@ -75,6 +75,11 @@ object SheetCatalogBuilder {
                 val maxCols = (headerRows + rows.drop(mapping.dataStartRow).take(15)).maxOfOrNull { it.size } ?: 0
                 val stackedHeaders = HeuristicSheetSchemaDetector.buildStackedColumnHeaders(headerRows, maxCols)
                 val maxScoreByCol = HeuristicSheetSchemaDetector.detectMaxScoresRow(headerRows, maxCols)
+                val leafHeaderCounts = stackedHeaders
+                    .map { it.substringAfterLast(" > ").trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                    .groupingBy { it }
+                    .eachCount()
 
                 val peerSummary = CanonicalSheetApplier.apply(
                     sourceId = "$sourceId#$tabName",
@@ -146,6 +151,8 @@ object SheetCatalogBuilder {
                     val priority = scoreScalarPriority(
                         header = header,
                         colIndex = c,
+                        maxCols = maxCols,
+                        leafHeaderCounts = leafHeaderCounts,
                         isMappingTotal = (c == mapping.totalScoreColumnIndex || c in mapping.sumScoreColumnIndices),
                         isMappingGrade = (c == mapping.gradeColumnIndex || c == mapping.admissionColumnIndex),
                         isBrokenFormula = isBrokenFormula,
@@ -171,7 +178,7 @@ object SheetCatalogBuilder {
 
                 val selectedScalars = rawScalarCandidates
                     .sortedWith(compareByDescending<Pair<Int, CatalogScalarColumn>> { it.first }.thenBy { it.second.columnIndex })
-                    .take(24)
+                    .take(32)
                     .map { it.second }
                     .sortedBy { it.columnIndex }
                     .map { it.copy(id = "C${nextScalarId++}") }
@@ -404,6 +411,8 @@ object SheetCatalogBuilder {
     private fun scoreScalarPriority(
         header: String,
         colIndex: Int,
+        maxCols: Int,
+        leafHeaderCounts: Map<String, Int>,
         isMappingTotal: Boolean,
         isMappingGrade: Boolean,
         isBrokenFormula: Boolean,
@@ -411,13 +420,19 @@ object SheetCatalogBuilder {
         hasColor: Boolean,
     ): Int {
         var s = 0
-        if (isMappingTotal) s += 50
-        if (isMappingGrade) s += 45
-        if (isHighPriorityHeader(header)) s += 30
+        val leaf = header.substringAfterLast(" > ").trim().lowercase()
+        val isUniqueLeaf = leaf.isNotBlank() && (leafHeaderCounts[leaf] ?: 0) == 1
+        if (isMappingTotal) s += 55
+        if (isMappingGrade) s += 50
+        if (isHighPriorityHeader(header)) {
+            s += 30
+            if (isUniqueLeaf) s += 35
+        }
         if (isBrokenFormula && isHighPriorityHeader(header)) s += 20
         if (hasValue) s += 10
         if (hasColor) s += 8
-        if (colIndex < 15) s += 5
+        // Rightmost zone typically holds course-level totals (e.g. DR/DS)
+        if (colIndex >= (maxCols - 15).coerceAtLeast(0)) s += 15
         return s
     }
 

@@ -22,6 +22,15 @@ data class CanonicalTaskComparison(
 )
 
 @Serializable
+data class SheetColumnOption(
+    val columnIndex: Int,
+    val colLetter: String,
+    val header: String,
+    val studentValuePreview: String = "",
+    val tabName: String? = null,
+)
+
+@Serializable
 data class CanonicalGradeSummary(
     val sourceId: String,
     val sourceTitle: String,
@@ -43,6 +52,8 @@ data class CanonicalGradeSummary(
     val graderComments: List<String> = emptyList(),
     val taskComparisons: List<CanonicalTaskComparison> = emptyList(),
     val availableColumnHeaders: List<String> = emptyList(),
+    val availableColumnOptions: List<SheetColumnOption> = emptyList(),
+    val pinnedCellsSummary: String = "",
     val syllabusRowsSummary: List<String> = emptyList(),
     val extraTabsSummary: List<String> = emptyList(),
     val rawStudentRowDigest: String = "",
