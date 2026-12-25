@@ -1,8 +1,13 @@
 package io.github.deedtm.omniterm.domain.repository
 
 import io.github.deedtm.omniterm.core.result.AppResult
+import io.github.deedtm.omniterm.domain.model.ChangeEvent
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.StudyInfoNote
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.TelegramChatStream
 import io.github.deedtm.omniterm.domain.model.TelegramConfig
 import io.github.deedtm.omniterm.domain.model.TelegramFolderItem
@@ -16,6 +21,26 @@ interface StudyInfoRepository {
     suspend fun upsert(note: StudyInfoNote)
     suspend fun togglePinned(noteId: String, pinned: Boolean)
     suspend fun delete(noteId: String)
+}
+
+interface SubjectMemoryRepository {
+    fun observeAll(): Flow<List<SubjectMemoryEntry>>
+    fun observeBySubject(subjectId: String): Flow<List<SubjectMemoryEntry>>
+    fun observeGeneral(): Flow<List<SubjectMemoryEntry>>
+    suspend fun upsert(entry: SubjectMemoryEntry)
+    suspend fun updateStatus(memoryId: String, status: MemoryStatus, supersededById: String? = null)
+    suspend fun togglePinned(memoryId: String, pinned: Boolean)
+    suspend fun delete(memoryId: String)
+}
+
+interface AnalyticsRepository {
+    fun observeChangeEvents(limit: Int = 100): Flow<List<ChangeEvent>>
+    fun observeUnreadChangesCount(): Flow<Int>
+    suspend fun markAllChangesRead()
+    suspend fun clearChangeEvents()
+    fun observeGradeHistory(subjectId: String): Flow<List<GradeHistoryPoint>>
+    fun observeAllGradeHistory(): Flow<List<GradeHistoryPoint>>
+    fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>>
 }
 
 interface TelegramRepository {

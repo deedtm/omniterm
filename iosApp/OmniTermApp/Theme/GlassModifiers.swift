@@ -92,21 +92,28 @@ extension View {
     }
 }
 
+enum OmniCalmPalette {
+    static let urgent = Color(red: 0.78, green: 0.25, blue: 0.23)
+    static let soon = Color(red: 0.76, green: 0.45, blue: 0.08)
+    static let calm = Color(red: 0.12, green: 0.50, blue: 0.44)
+    static let completed = Color(red: 0.08, green: 0.52, blue: 0.46)
+}
+
 struct TemperatureBadge: View {
     let temperature: CourseTemperature
 
     private var tint: Color {
         switch temperature {
-        case .burning: return .red
-        case .attention: return .orange
-        case .calm: return .green
+        case .burning: return OmniCalmPalette.urgent
+        case .attention: return OmniCalmPalette.soon
+        case .calm: return OmniCalmPalette.calm
         }
     }
 
     private var iconName: String {
         switch temperature {
         case .burning: return "flame.fill"
-        case .attention: return "exclamationmark.triangle.fill"
+        case .attention: return "clock.fill"
         case .calm: return "checkmark.seal.fill"
         }
     }

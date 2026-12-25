@@ -198,3 +198,96 @@ interface StudyInfoNoteDao {
     @Query("DELETE FROM study_info_notes WHERE id = :id")
     suspend fun deleteById(id: String)
 }
+
+@Dao
+interface SubjectMemoryDao {
+    @Query("SELECT * FROM subject_memory ORDER BY pinned DESC, observedAtEpochMs DESC")
+    fun observeAll(): Flow<List<SubjectMemoryEntity>>
+
+    @Query("SELECT * FROM subject_memory WHERE subjectId = :subjectId ORDER BY pinned DESC, observedAtEpochMs DESC")
+    fun observeBySubject(subjectId: String): Flow<List<SubjectMemoryEntity>>
+
+    @Query("SELECT * FROM subject_memory WHERE subjectId IS NULL ORDER BY pinned DESC, observedAtEpochMs DESC")
+    fun observeGeneral(): Flow<List<SubjectMemoryEntity>>
+
+    @Query("SELECT * FROM subject_memory WHERE status = 'ACTIVE'")
+    suspend fun getAllActive(): List<SubjectMemoryEntity>
+
+    @Query("SELECT * FROM subject_memory")
+    suspend fun getAllOnce(): List<SubjectMemoryEntity>
+
+    @Upsert
+    suspend fun upsert(entity: SubjectMemoryEntity)
+
+    @Upsert
+    suspend fun upsertAll(entities: List<SubjectMemoryEntity>)
+
+    @Query("UPDATE subject_memory SET status = :status, supersededById = :supersededById WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String, supersededById: String? = null)
+
+    @Query("UPDATE subject_memory SET pinned = :pinned WHERE id = :id")
+    suspend fun updatePinned(id: String, pinned: Boolean)
+
+    @Query("DELETE FROM subject_memory WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM subject_memory WHERE subjectId = :subjectId")
+    suspend fun deleteBySubjectId(subjectId: String)
+}
+
+@Dao
+interface ChangeEventDao {
+    @Query("SELECT * FROM change_events ORDER BY timestampEpochMs DESC LIMIT :limit")
+    fun observeLatest(limit: Int): Flow<List<ChangeEventEntity>>
+
+    @Query("SELECT COUNT(*) FROM change_events WHERE isRead = 0")
+    fun observeUnreadCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<ChangeEventEntity>)
+
+    @Query("UPDATE change_events SET isRead = 1 WHERE isRead = 0")
+    suspend fun markAllRead()
+
+    @Query(
+        "DELETE FROM change_events WHERE id NOT IN " +
+            "(SELECT id FROM change_events ORDER BY timestampEpochMs DESC LIMIT 200)",
+    )
+    suspend fun trimExcess()
+
+    @Query("DELETE FROM change_events")
+    suspend fun clearAll()
+}
+
+@Dao
+interface GradeHistoryDao {
+    @Query("SELECT * FROM grade_history WHERE subjectId = :subjectId ORDER BY epochDay ASC")
+    fun observeBySubject(subjectId: String): Flow<List<GradeHistoryEntity>>
+
+    @Query("SELECT * FROM grade_history ORDER BY epochDay ASC")
+    fun observeAll(): Flow<List<GradeHistoryEntity>>
+
+    @Query("SELECT COUNT(*) FROM grade_history WHERE sourceId = :sourceId")
+    suspend fun countForSource(sourceId: String): Int
+
+    @Upsert
+    suspend fun upsert(entity: GradeHistoryEntity)
+
+    @Upsert
+    suspend fun upsertAll(entities: List<GradeHistoryEntity>)
+}
+
+@Dao
+interface GroupRosterDao {
+    @Query("SELECT * FROM group_rosters WHERE subjectId = :subjectId ORDER BY updatedAtEpochMs DESC")
+    fun observeBySubject(subjectId: String): Flow<List<GroupRosterEntity>>
+
+    @Query("SELECT * FROM group_rosters WHERE sourceId = :sourceId")
+    suspend fun getBySourceId(sourceId: String): GroupRosterEntity?
+
+    @Upsert
+    suspend fun upsert(entity: GroupRosterEntity)
+
+    @Query("DELETE FROM group_rosters WHERE sourceId = :sourceId")
+    suspend fun deleteBySourceId(sourceId: String)
+}

@@ -260,3 +260,114 @@ fun io.github.deedtm.omniterm.domain.model.StudyInfoNote.toEntity(): StudyInfoNo
     pinned = pinned,
     createdAtEpochMs = createdAtEpochMs,
 )
+
+fun SubjectMemoryEntity.toDomain(): io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry =
+    io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry(
+        id = id,
+        subjectId = subjectId,
+        category = runCatching {
+            io.github.deedtm.omniterm.domain.model.MemoryCategory.valueOf(category)
+        }.getOrDefault(io.github.deedtm.omniterm.domain.model.MemoryCategory.LIVE_STATUS),
+        topicKey = topicKey,
+        title = title,
+        detail = detail,
+        sourceLabel = sourceLabel,
+        status = runCatching {
+            io.github.deedtm.omniterm.domain.model.MemoryStatus.valueOf(status)
+        }.getOrDefault(io.github.deedtm.omniterm.domain.model.MemoryStatus.ACTIVE),
+        supersededById = supersededById,
+        observedAtEpochMs = observedAtEpochMs,
+        validUntilEpochDay = validUntilEpochDay,
+        pinned = pinned,
+    )
+
+fun io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry.toEntity(): SubjectMemoryEntity =
+    SubjectMemoryEntity(
+        id = id,
+        subjectId = subjectId,
+        category = category.name,
+        topicKey = topicKey,
+        title = title,
+        detail = detail,
+        sourceLabel = sourceLabel,
+        status = status.name,
+        supersededById = supersededById,
+        observedAtEpochMs = observedAtEpochMs,
+        validUntilEpochDay = validUntilEpochDay,
+        pinned = pinned,
+    )
+
+fun ChangeEventEntity.toDomain(): io.github.deedtm.omniterm.domain.model.ChangeEvent =
+    io.github.deedtm.omniterm.domain.model.ChangeEvent(
+        id = id,
+        subjectId = subjectId,
+        subjectName = subjectName,
+        sourceType = runCatching {
+            io.github.deedtm.omniterm.domain.model.ChangeEventSource.valueOf(sourceType)
+        }.getOrDefault(io.github.deedtm.omniterm.domain.model.ChangeEventSource.SHEET_SYNC),
+        eventKind = runCatching {
+            io.github.deedtm.omniterm.domain.model.ChangeEventKind.valueOf(eventKind)
+        }.getOrDefault(io.github.deedtm.omniterm.domain.model.ChangeEventKind.MEMORY_UPDATED),
+        title = title,
+        detail = detail,
+        deltaNumeric = deltaNumeric,
+        timestampEpochMs = timestampEpochMs,
+        isRead = isRead,
+    )
+
+fun io.github.deedtm.omniterm.domain.model.ChangeEvent.toEntity(): ChangeEventEntity =
+    ChangeEventEntity(
+        id = id,
+        subjectId = subjectId,
+        subjectName = subjectName,
+        sourceType = sourceType.name,
+        eventKind = eventKind.name,
+        title = title,
+        detail = detail,
+        deltaNumeric = deltaNumeric,
+        timestampEpochMs = timestampEpochMs,
+        isRead = isRead,
+    )
+
+fun GradeHistoryEntity.toDomain(): io.github.deedtm.omniterm.domain.model.GradeHistoryPoint =
+    io.github.deedtm.omniterm.domain.model.GradeHistoryPoint(
+        sourceId = sourceId,
+        subjectId = subjectId,
+        epochDay = epochDay,
+        studentScore = studentScore,
+        maxScore = maxScore,
+        groupMedian = groupMedian,
+        groupP25 = groupP25,
+        groupP75 = groupP75,
+        studentPercentile = studentPercentile,
+        gradeLabel = gradeLabel,
+        recordedAtEpochMs = recordedAtEpochMs,
+    )
+
+fun io.github.deedtm.omniterm.domain.model.GradeHistoryPoint.toEntity(): GradeHistoryEntity =
+    GradeHistoryEntity(
+        sourceId = sourceId,
+        subjectId = subjectId,
+        epochDay = epochDay,
+        studentScore = studentScore,
+        maxScore = maxScore,
+        groupMedian = groupMedian,
+        groupP25 = groupP25,
+        groupP75 = groupP75,
+        studentPercentile = studentPercentile,
+        gradeLabel = gradeLabel,
+        recordedAtEpochMs = recordedAtEpochMs,
+    )
+
+fun GroupRosterEntity.toDomain(): io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot? =
+    runCatching {
+        dataJson.decodeFromString<io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot>(rosterJson)
+    }.getOrNull()
+
+fun io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot.toEntity(): GroupRosterEntity =
+    GroupRosterEntity(
+        sourceId = sourceId,
+        subjectId = subjectId,
+        rosterJson = dataJson.encodeToString(this),
+        updatedAtEpochMs = updatedAtEpochMs,
+    )

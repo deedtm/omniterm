@@ -645,7 +645,10 @@ class TelegramTdLibRepository(
                     var appliedCount = 0
                     if (latestCfg.autoApplyUpdates) {
                         if (parsed.proposals.isNotEmpty()) {
-                            val applyRes = sourceRepository.applyInboxProposals(parsed.proposals)
+                            val applyRes = sourceRepository.applyInboxProposals(
+                                parsed.proposals,
+                                origin = io.github.deedtm.omniterm.domain.model.ChangeEventSource.TELEGRAM_AUTO,
+                            )
                             if (applyRes is AppResult.Success) {
                                 appliedCount = applyRes.value
                             }

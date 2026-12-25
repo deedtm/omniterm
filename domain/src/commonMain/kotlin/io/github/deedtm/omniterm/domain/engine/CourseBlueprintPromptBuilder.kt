@@ -3,9 +3,11 @@ package io.github.deedtm.omniterm.domain.engine
 import io.github.deedtm.omniterm.core.privacy.PromptAnonymizer
 import io.github.deedtm.omniterm.domain.model.CatalogTabKind
 import io.github.deedtm.omniterm.domain.model.CourseBlueprint
+import io.github.deedtm.omniterm.domain.model.MemoryDecayTier
 import io.github.deedtm.omniterm.domain.model.SheetSourceCatalog
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.core.text.NumberFormatter
 import io.github.deedtm.omniterm.core.time.DateTimeUtils
 import kotlin.math.abs
@@ -37,6 +39,8 @@ object CourseBlueprintPromptBuilder {
         anonymize: Boolean = true,
         compactMode: Boolean = false,
         todayIsoDate: String = "",
+        memoryEntries: List<SubjectMemoryEntry> = emptyList(),
+        todayEpochDay: Long = 0L,
     ): Pair<String, String> {
         val system = """
 Ты — настройщик курса в приложении OmniTerm.
@@ -118,13 +122,18 @@ object CourseBlueprintPromptBuilder {
             if (subject.rules.gradingSystem.isNotBlank()) {
                 appendLine("Правила оценивания: ${maybeMask(subject.rules.gradingSystem, profile, anonymize)}")
             }
-            val activeFacts = subject.rules.activeFacts.filter { !it.resolved }.take(if (compactMode) 3 else 8)
-            if (activeFacts.isNotEmpty()) {
+            val freshMemories = memoryEntries
+                .filter { it.category.feedsPlanner }
+                .filter { if (todayEpochDay > 0L) it.decayTier(todayEpochDay) != MemoryDecayTier.EXPIRED else true }
+                .sortedByDescending { it.observedAtEpochMs }
+                .take(if (compactMode) 3 else 8)
+            if (freshMemories.isNotEmpty()) {
                 appendLine()
-                appendLine("=== ВБРОСЫ СТУДЕНТА (ВЫСШИЙ ПРИОРИТЕТ НАД ИСТОЧНИКАМИ) ===")
-                activeFacts.forEach { f ->
-                    val body = listOfNotNull(f.title.takeIf { it.isNotBlank() }, f.summary.takeIf { it.isNotBlank() }).joinToString(" — ")
-                    appendLine("- [${f.kind.labelRu}] ${maybeMask(body, profile, anonymize).take(220)}")
+                appendLine("=== АКТУАЛЬНЫЙ КОНТЕКСТ СТУДЕНТА (ПРОВЕРЯЙ ДАТЫ) ===")
+                freshMemories.forEach { m ->
+                    val tier = if (todayEpochDay > 0L) m.decayTier(todayEpochDay).labelRu else "свежо"
+                    val body = listOfNotNull(m.title.takeIf { it.isNotBlank() }, m.detail.takeIf { it.isNotBlank() }).joinToString(" — ")
+                    appendLine("- [$tier · ${m.category.labelRu}] ${maybeMask(body, profile, anonymize).take(220)}")
                 }
             }
             if (userInstruction.isNotBlank()) {
@@ -141,7 +150,7 @@ object CourseBlueprintPromptBuilder {
                 appendLine()
                 appendLine("=== КАТАЛОГ ТАБЛИЦ ===")
                 catalogs.forEach { cat ->
-                    appendLine("Источник sourceId=${cat.sourceId} | «${cat.sourceTitle}» (осн. вкладка: «${cat.primaryTabName}»)")
+                    appendLine("Источник sourceId=${cat.sourceId} | «${maybeMask(cat.sourceTitle, profile, anonymize)}» (осн. вкладка: «${maybeMask(cat.primaryTabName, profile, anonymize)}»)")
                     if (cat.tabs.isEmpty()) {
                         appendLine("  (релевантных вкладок со студентом или расписанием не найдено)")
                     }
@@ -162,7 +171,7 @@ object CourseBlueprintPromptBuilder {
                                     col.groupMedian?.let { parts += "мед=${fmtNum(it)}" }
                                     col.maxScore?.let { parts += "макс=${fmtNum(it)}" }
                                     if (col.colorBand.isNotBlank()) parts += "цвет=${col.colorBand}"
-                                    appendLine("    ${col.id}: «${col.header}» | ${parts.joinToString(" | ")}")
+                                    appendLine("    ${col.id}: «${maybeMask(col.header, profile, anonymize)}» | ${parts.joinToString(" | ")}")
                                 }
                                 tab.groups.take(maxGroupsPerTab).forEach { grp ->
                                     val parts = mutableListOf<String>()

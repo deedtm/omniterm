@@ -4,9 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.deedtm.omniterm.core.result.AppResult
 import io.github.deedtm.omniterm.domain.model.AiJobState
+import io.github.deedtm.omniterm.domain.model.ChangeEvent
 import io.github.deedtm.omniterm.domain.model.InboxAttachment
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
-import io.github.deedtm.omniterm.domain.model.InboxProposal
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.domain.model.TelegramAuthStep
@@ -14,11 +14,10 @@ import io.github.deedtm.omniterm.domain.model.TelegramConfig
 import io.github.deedtm.omniterm.domain.repository.AiJobTracker
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.TelegramRepository
-import io.github.deedtm.omniterm.domain.usecase.ApplyInboxProposalsUseCase
 import io.github.deedtm.omniterm.domain.usecase.DashboardState
 import io.github.deedtm.omniterm.domain.usecase.GenerateAiStudyPlanUseCase
+import io.github.deedtm.omniterm.domain.usecase.ObserveChangeFeedUseCase
 import io.github.deedtm.omniterm.domain.usecase.ObserveDashboardUseCase
-import io.github.deedtm.omniterm.domain.usecase.ParseInboxWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.SyncAllSourcesUseCase
 import io.github.deedtm.omniterm.presentation.inbox.SharedInboxHolder
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,20 +44,20 @@ data class InboxDialogState(
 
 data class DashboardUiState(
     val dashboard: DashboardState = DashboardState(),
+    val changeEvents: List<ChangeEvent> = emptyList(),
+    val unreadChangesCount: Int = 0,
     val llmConfig: LlmProviderConfig = LlmProviderConfig(),
     val telegramConfig: TelegramConfig = TelegramConfig(),
     val isTelegramConnected: Boolean = false,
     val isSyncing: Boolean = false,
     val isAiBusy: Boolean = false,
-    val inbox: InboxDialogState = InboxDialogState(),
 )
 
 class DashboardViewModel(
     observeDashboard: ObserveDashboardUseCase,
+    private val observeChangeFeed: ObserveChangeFeedUseCase,
     private val syncAllSources: SyncAllSourcesUseCase,
     private val generateAiStudyPlan: GenerateAiStudyPlanUseCase,
-    private val parseInboxWithAi: ParseInboxWithAiUseCase,
-    private val applyInboxProposals: ApplyInboxProposalsUseCase,
     private val telegramRepository: TelegramRepository,
     private val sharedInboxHolder: SharedInboxHolder,
     llmSettingsRepository: LlmSettingsRepository,
@@ -66,8 +65,7 @@ class DashboardViewModel(
 ) : ViewModel() {
 
     private val isSyncing = MutableStateFlow(false)
-    private val inboxState = MutableStateFlow(InboxDialogState())
-    private val _events = MutableSharedFlow<String>()
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private val tgFlow = combine(
@@ -77,27 +75,41 @@ class DashboardViewModel(
         cfg to (st.step == TelegramAuthStep.READY || cfg.apiId > 0)
     }
 
+    private val changesFlow = combine(
+        observeChangeFeed.observeEvents(60),
+        observeChangeFeed.observeUnreadCount(),
+    ) { evs, unread -> evs to unread }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         observeDashboard(),
+        changesFlow,
         llmSettingsRepository.observeConfig(),
         tgFlow,
         combine(isSyncing, aiJobTracker.state) { syncing, job -> syncing to (job is AiJobState.Running) },
-        inboxState,
-    ) { dash, llmCfg, (tgCfg, tgConnected), (syncing, aiBusy), inbox ->
+    ) { dash, (changes, unread), llmCfg, (tgCfg, tgConnected), (syncing, aiBusy) ->
         DashboardUiState(
             dashboard = dash,
+            changeEvents = changes,
+            unreadChangesCount = unread,
             llmConfig = llmCfg,
             telegramConfig = tgCfg,
             isTelegramConnected = tgConnected,
             isSyncing = syncing,
             isAiBusy = aiBusy,
-            inbox = inbox,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DashboardUiState(),
     )
+
+    fun markAllChangesRead() {
+        viewModelScope.launch { observeChangeFeed.markAllRead() }
+    }
+
+    fun clearChangeEvents() {
+        viewModelScope.launch { observeChangeFeed.clear() }
+    }
 
     /**
      * Unified 1-tap refresh from Dashboard header:
@@ -160,7 +172,7 @@ class DashboardViewModel(
                         .joinToString(" · ")
                         .ifBlank { "Нет подключённых источников" }
                 }
-                _events.emit(summary)
+                _events.tryEmit(summary)
             } finally {
                 isSyncing.value = false
             }
@@ -172,7 +184,7 @@ class DashboardViewModel(
         overrideModelId: String? = null,
     ) {
         if (aiJobTracker.state.value is AiJobState.Running) {
-            viewModelScope.launch { _events.emit("ИИ уже выполняет задачу") }
+            _events.tryEmit("ИИ уже выполняет задачу")
             return
         }
         viewModelScope.launch {
@@ -182,97 +194,17 @@ class DashboardViewModel(
                 overrideModelId = overrideModelId,
             )
             when (res) {
-                is AppResult.Success -> _events.emit("План и приоритеты обновлены")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("План и приоритеты обновлены")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }
 
-    fun openInbox(
-        initialText: String = "",
-        hintTitle: String? = null,
-        startVoiceOnOpen: Boolean = false,
-    ) {
-        inboxState.value = InboxDialogState(
-            isOpen = true,
-            initialText = initialText,
-            hintTitle = hintTitle,
-            startVoiceOnOpen = startVoiceOnOpen,
+    fun openSemesterSetup() {
+        sharedInboxHolder.publish(
+            text = "",
+            openEvenIfEmpty = true,
+            hintTitle = "Настройка семестра ИИ",
         )
-    }
-
-    fun dismissInbox() {
-        inboxState.value = InboxDialogState()
-    }
-
-    fun parseInbox(
-        rawText: String,
-        attachments: List<InboxAttachment>,
-        provider: ProviderType?,
-        modelId: String?,
-    ) {
-        if (aiJobTracker.state.value is AiJobState.Running) {
-            viewModelScope.launch { _events.emit("ИИ сейчас занят другой задачей") }
-            return
-        }
-        viewModelScope.launch {
-            inboxState.value = inboxState.value.copy(isParsing = true, parseError = null)
-            val autoApply = uiState.value.telegramConfig.autoApplyUpdates
-            val outcome = aiJobTracker.runWithKeepAlive(
-                label = "Разбор вброса",
-                notifyTitle = "OmniTerm · вброс обработан",
-                summarize = { it.second },
-            ) {
-                when (val res = parseInboxWithAi(rawText, provider, modelId, attachments)) {
-                    is AppResult.Success -> {
-                        val parsed = res.value
-                        if (autoApply && parsed.proposals.isNotEmpty()) {
-                            when (val applyRes = applyInboxProposals(parsed.proposals)) {
-                                is AppResult.Success -> {
-                                    val summaryNote = parsed.summary.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
-                                    if (applyRes.value > 0) {
-                                        generateAiStudyPlan(forceRegenerate = true)
-                                    }
-                                    InboxDialogState() to "Применено: ${applyRes.value}$summaryNote"
-                                }
-                                is AppResult.Failure -> InboxDialogState() to applyRes.error.message
-                            }
-                        } else if (autoApply && parsed.proposals.isEmpty()) {
-                            InboxDialogState() to parsed.summary.ifBlank { "ИИ не нашёл изменений для предметов" }
-                        } else {
-                            inboxState.value.copy(
-                                isParsing = false,
-                                parseError = null,
-                                parseResult = parsed,
-                            ) to "Распознано действий: ${parsed.proposals.size}"
-                        }
-                    }
-                    is AppResult.Failure -> inboxState.value.copy(
-                        isParsing = false,
-                        parseError = res.error.message,
-                    ) to res.error.message
-                }
-            }
-            inboxState.value = outcome.first
-            if (!outcome.first.isOpen && outcome.second.isNotBlank()) {
-                _events.emit(outcome.second)
-            }
-        }
-    }
-
-    fun applyInbox(proposals: List<InboxProposal>, refreshAiAfter: Boolean) {
-        viewModelScope.launch {
-            val res = applyInboxProposals(proposals)
-            inboxState.value = InboxDialogState()
-            when (res) {
-                is AppResult.Success -> {
-                    _events.emit("Применено обновлений: ${res.value}")
-                    if (refreshAiAfter && res.value > 0) {
-                        refreshAiPriorities()
-                    }
-                }
-                is AppResult.Failure -> _events.emit(res.error.message)
-            }
-        }
     }
 }

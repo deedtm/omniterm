@@ -31,28 +31,34 @@ data class SemanticColors(
     val onTrackContainer: Color,
     val ahead: Color,
     val aheadContainer: Color,
+    val completed: Color,
+    val completedContainer: Color,
 )
 
 private val LightSemanticColors = SemanticColors(
-    critical = Color(0xFFB3261E),
-    criticalContainer = Color(0xFFFFDAD6),
-    behind = Color(0xFF9A5000),
-    behindContainer = Color(0xFFFFE8C2),
-    onTrack = Color(0xFF1A56DB),
-    onTrackContainer = Color(0xFFDCE8FF),
-    ahead = Color(0xFF006C4C),
-    aheadContainer = Color(0xFFC8F7DF),
+    critical = Color(0xFFB33A2E),
+    criticalContainer = Color(0xFFFFE1DD),
+    behind = Color(0xFF946200),
+    behindContainer = Color(0xFFFFEFC9),
+    onTrack = Color(0xFF0E6F73),
+    onTrackContainer = Color(0xFFD5F2F0),
+    ahead = Color(0xFF1F6E52),
+    aheadContainer = Color(0xFFD4F4E5),
+    completed = Color(0xFF535D6B),
+    completedContainer = Color(0xFFE7EBF0),
 )
 
 private val DarkSemanticColors = SemanticColors(
     critical = Color(0xFFFFB4AB),
-    criticalContainer = Color(0xFF5C1510),
-    behind = Color(0xFFFFCA7A),
-    behindContainer = Color(0xFF4D2B00),
-    onTrack = Color(0xFFA8C7FA),
-    onTrackContainer = Color(0xFF153463),
-    ahead = Color(0xFF7ADBA9),
-    aheadContainer = Color(0xFF00422D),
+    criticalContainer = Color(0xFF57211C),
+    behind = Color(0xFFFFD18A),
+    behindContainer = Color(0xFF473108),
+    onTrack = Color(0xFF83D7D9),
+    onTrackContainer = Color(0xFF103E40),
+    ahead = Color(0xFF8BDAB4),
+    aheadContainer = Color(0xFF13402F),
+    completed = Color(0xFFB9C2CE),
+    completedContainer = Color(0xFF282F3A),
 )
 
 val LocalSemanticColors = staticCompositionLocalOf { LightSemanticColors }

@@ -24,6 +24,9 @@ class SharedInboxHolder {
     private val _pendingTelegramResult = MutableStateFlow<TelegramSyncResult?>(null)
     val pendingTelegramResult: StateFlow<TelegramSyncResult?> = _pendingTelegramResult.asStateFlow()
 
+    private val _pendingNavigationRoute = MutableStateFlow<String?>(null)
+    val pendingNavigationRoute: StateFlow<String?> = _pendingNavigationRoute.asStateFlow()
+
     fun publish(
         text: String,
         attachments: List<InboxAttachment> = emptyList(),
@@ -43,6 +46,18 @@ class SharedInboxHolder {
     fun consumePayload(): PendingInboxPayload? {
         val current = _pendingPayload.value
         _pendingPayload.value = null
+        return current
+    }
+
+    fun publishRoute(route: String) {
+        if (route.isNotBlank()) {
+            _pendingNavigationRoute.value = route
+        }
+    }
+
+    fun consumeRoute(): String? {
+        val current = _pendingNavigationRoute.value
+        _pendingNavigationRoute.value = null
         return current
     }
 

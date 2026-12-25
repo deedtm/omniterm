@@ -11,6 +11,7 @@ import io.github.deedtm.omniterm.data.platform.PdfDocumentReader
 import io.github.deedtm.omniterm.data.platform.PlatformEnvironment
 import io.github.deedtm.omniterm.core.coroutines.DispatcherProvider
 import io.github.deedtm.omniterm.core.hash.ContentHasher
+import io.github.deedtm.omniterm.core.privacy.PromptAnonymizer
 import io.github.deedtm.omniterm.core.result.AppError
 import io.github.deedtm.omniterm.core.result.AppResult
 import io.github.deedtm.omniterm.core.text.FuzzyNameMatcher
@@ -20,14 +21,18 @@ import io.github.deedtm.omniterm.data.ai.AiJobManager
 import io.github.deedtm.omniterm.data.ai.JsonExtractor
 import io.github.deedtm.omniterm.data.ai.LlmRouter
 import io.github.deedtm.omniterm.data.diagnostics.DiagnosticLogger
+import io.github.deedtm.omniterm.data.local.db.ChangeEventDao
 import io.github.deedtm.omniterm.data.local.db.ChecklistDao
 import io.github.deedtm.omniterm.data.local.db.ChecklistItemEntity
 import io.github.deedtm.omniterm.data.local.db.DataSourceDao
+import io.github.deedtm.omniterm.data.local.db.GradeHistoryDao
 import io.github.deedtm.omniterm.data.local.db.GradeSnapshotDao
+import io.github.deedtm.omniterm.data.local.db.GroupRosterDao
 import io.github.deedtm.omniterm.data.local.db.MaterialDigestDao
 import io.github.deedtm.omniterm.data.local.db.MetricHistoryDao
 import io.github.deedtm.omniterm.data.local.db.MetricHistoryEntity
 import io.github.deedtm.omniterm.data.local.db.SubjectDao
+import io.github.deedtm.omniterm.data.local.db.SubjectMemoryDao
 import io.github.deedtm.omniterm.data.local.db.SubjectMetricDao
 import io.github.deedtm.omniterm.data.local.db.TokenUsageDao
 import io.github.deedtm.omniterm.data.local.db.dataJson
@@ -37,6 +42,7 @@ import io.github.deedtm.omniterm.data.local.security.PreferencesStore
 import io.github.deedtm.omniterm.data.parser.document.TextAndDocxParser
 import io.github.deedtm.omniterm.data.parser.sheets.CanonicalSheetApplier
 import io.github.deedtm.omniterm.data.parser.sheets.GoogleSheetsUrlResolver
+import io.github.deedtm.omniterm.data.parser.sheets.GroupRosterExtractor
 import io.github.deedtm.omniterm.data.parser.sheets.HeuristicSheetSchemaDetector
 import io.github.deedtm.omniterm.data.parser.sheets.PureKotlinXlsxParser
 import io.github.deedtm.omniterm.data.parser.sheets.Rfc4180CsvParser
@@ -46,20 +52,30 @@ import io.github.deedtm.omniterm.data.parser.sheets.SheetEventsExtractor
 import io.github.deedtm.omniterm.data.parser.web.WebAndGitParser
 import io.github.deedtm.omniterm.domain.engine.CanonicalSchemaPromptBuilder
 import io.github.deedtm.omniterm.domain.engine.CourseBlueprintPromptBuilder
+import io.github.deedtm.omniterm.domain.engine.GradeSummaryDiffEngine
 import io.github.deedtm.omniterm.domain.engine.InboxPromptBuilder
+import io.github.deedtm.omniterm.domain.engine.MemoryConsolidator
 import io.github.deedtm.omniterm.data.ai.LlmProvider
 import io.github.deedtm.omniterm.domain.model.AiJobKind
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.BatchBlueprintCompileReport
 import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
 import io.github.deedtm.omniterm.domain.model.CanonicalMaterialIndex
+import io.github.deedtm.omniterm.domain.model.ChangeEvent
+import io.github.deedtm.omniterm.domain.model.ChangeEventKind
+import io.github.deedtm.omniterm.domain.model.ChangeEventSource
 import io.github.deedtm.omniterm.domain.model.CourseBlueprint
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.ExtractedSheetEvent
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
 import io.github.deedtm.omniterm.domain.model.ImportedScheduleSubject
 import io.github.deedtm.omniterm.domain.model.InboxActionType
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
 import io.github.deedtm.omniterm.domain.model.InboxProposal
+import io.github.deedtm.omniterm.domain.model.MemoryCategory
+import io.github.deedtm.omniterm.domain.model.MemoryDecayTier
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.domain.model.SheetKind
@@ -68,8 +84,8 @@ import io.github.deedtm.omniterm.domain.model.SheetSourceCatalog
 import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.Subject
-import io.github.deedtm.omniterm.domain.model.SubjectFact
 import io.github.deedtm.omniterm.domain.model.SubjectFactKind
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 import io.github.deedtm.omniterm.domain.model.SyncStatus
 import io.github.deedtm.omniterm.domain.model.TaskRetakePolicy
@@ -108,6 +124,10 @@ class SourceRepositoryImpl(
     private val metricHistoryDao: MetricHistoryDao,
     private val tokenUsageDao: TokenUsageDao,
     private val studyInfoNoteDao: io.github.deedtm.omniterm.data.local.db.StudyInfoNoteDao,
+    private val subjectMemoryDao: SubjectMemoryDao,
+    private val changeEventDao: ChangeEventDao,
+    private val gradeHistoryDao: GradeHistoryDao,
+    private val groupRosterDao: GroupRosterDao,
     private val preferencesStore: PreferencesStore,
     private val pdfDocumentParser: PdfDocumentReader,
     private val textAndDocxParser: TextAndDocxParser,
@@ -160,7 +180,11 @@ class SourceRepositoryImpl(
     override fun observeAllMaterialIndices(): Flow<List<CanonicalMaterialIndex>> =
         materialDigestDao.observeAll().map { list -> list.mapNotNull { it.toDomain() } }
 
-    override suspend fun syncSource(sourceId: String, allowLlmNormalization: Boolean): AppResult<DataSource> =
+    override suspend fun syncSource(
+        sourceId: String,
+        allowLlmNormalization: Boolean,
+        allowAiSheetEvaluation: Boolean,
+    ): AppResult<DataSource> =
         withContext(dispatchers.io) {
             val entity = dataSourceDao.getById(sourceId)
                 ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
@@ -174,7 +198,7 @@ class SourceRepositoryImpl(
                 val updated = when (source.type) {
                     SourceType.GOOGLE_SHEET_GRADES,
                     SourceType.GOOGLE_SHEET_SYLLABUS,
-                    -> syncGoogleSheet(source, profile, now)
+                    -> syncGoogleSheet(source, profile, now, allowAiSheetEvaluation)
                     SourceType.LOCAL_PDF -> syncLocalPdf(source, now)
                     SourceType.LOCAL_DOCUMENT -> syncLocalTextDoc(source, now)
                     SourceType.WEB_PAGE,
@@ -544,13 +568,14 @@ class SourceRepositoryImpl(
             val oneOffSheets = localSheetExtracts + remoteSheets
 
             // Also pre-fetch non-Sheet web/HTML URLs pasted in «Вброс» (e.g. university HTML schedule pages or syllabus links)
-            val generalUrls = Regex("""https?://[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
+            val generalUrls = Regex("""https://[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
                 .findAll(cleanedText)
                 .map { it.value.trimEnd('.', ',', ';', ')', ']') }
                 .filterNot { u ->
                     u.contains("docs.google.com/spreadsheets", ignoreCase = true) ||
                         u.contains("t.me/", ignoreCase = true) ||
-                        u.contains("telegram.me/", ignoreCase = true)
+                        u.contains("telegram.me/", ignoreCase = true) ||
+                        isDisallowedFetchHost(u)
                 }
                 .distinct()
                 .take(2)
@@ -595,6 +620,8 @@ class SourceRepositoryImpl(
             }.trim()
 
             val anonymizeCloud = profile.anonymizeCloudPrompts && !providerType.isLocal
+            ensureLegacyFactsMigrated(subjects, now)
+            val allMemories = subjectMemoryDao.getAllActive().map { it.toDomain() }
             val (sysPrompt, usrPrompt) = InboxPromptBuilder.build(
                 profile = profile,
                 subjects = subjects,
@@ -603,6 +630,8 @@ class SourceRepositoryImpl(
                 oneOffSheets = oneOffSheets,
                 todayIsoDate = today.toString(),
                 anonymize = anonymizeCloud,
+                memoryBySubjectId = allMemories.groupBy { it.subjectId },
+                todayEpochDay = today.toEpochDays(),
             )
 
             val maxTokens = if (providerType.isLocal) 600 else 2200
@@ -654,27 +683,107 @@ class SourceRepositoryImpl(
         }
     }
 
-    override suspend fun applyInboxProposals(proposals: List<InboxProposal>): AppResult<Int> = withContext(dispatchers.io) {
+    override suspend fun applyInboxProposals(
+        proposals: List<InboxProposal>,
+        origin: ChangeEventSource,
+    ): AppResult<Int> = withContext(dispatchers.io) {
         val selected = proposals.filter { it.selected }
         if (selected.isEmpty()) return@withContext AppResult.Success(0)
         val now = DateTimeUtils.currentEpochMillis()
+        val todayEpochDay = DateTimeUtils.currentLocalDate().toEpochDays()
         var applied = 0
 
-        val existingInfoNotes = studyInfoNoteDao.getAllOnce().toMutableList()
         val existingSubjects = subjectDao.getActiveSubjects().map { it.toDomain() }.toMutableList()
+        ensureLegacyFactsMigrated(existingSubjects, now)
+        val activeMemories = subjectMemoryDao.getAllActive().map { it.toDomain() }.toMutableList()
+        val newChangeEvents = mutableListOf<ChangeEvent>()
         val palette = listOf(0xFF4F46E5L, 0xFF0EA5E9L, 0xFF10B981L, 0xFFF59E0BL, 0xFFEF4444L, 0xFF8B5CF6L, 0xFFEC4899L)
 
-        // Execute CREATE_SUBJECT first, then settings/sources, then deadlines/metrics/facts so same-batch references resolve cleanly
+        suspend fun recordChange(
+            subjectId: String?,
+            subjectName: String,
+            kind: ChangeEventKind,
+            title: String,
+            detail: String = "",
+            delta: Double? = null,
+        ) {
+            newChangeEvents.add(
+                ChangeEvent(
+                    id = Uuid.random().toString(),
+                    subjectId = subjectId,
+                    subjectName = subjectName,
+                    sourceType = origin,
+                    eventKind = kind,
+                    title = title,
+                    detail = detail,
+                    deltaNumeric = delta,
+                    timestampEpochMs = now,
+                ),
+            )
+        }
+
+        suspend fun upsertConsolidatedMemory(
+            subjectId: String?,
+            subjectName: String,
+            category: MemoryCategory,
+            rawTopicKey: String?,
+            title: String,
+            detail: String,
+            sourceLabel: String,
+            validUntilIsoDate: String?,
+            explicitReplacesIds: List<String>,
+        ) {
+            val cleanTitle = title.trim()
+            if (cleanTitle.isEmpty()) return
+            val validUntilEpoch = validUntilIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDays() }.getOrNull() }
+            if (category == MemoryCategory.LIVE_STATUS && validUntilEpoch != null && validUntilEpoch < todayEpochDay) {
+                return
+            }
+            val topicKey = MemoryConsolidator.canonicalizeTopicKey(rawTopicKey.orEmpty(), cleanTitle, category)
+            val entry = SubjectMemoryEntry(
+                id = Uuid.random().toString(),
+                subjectId = subjectId,
+                category = category,
+                topicKey = topicKey,
+                title = cleanTitle.take(120),
+                detail = detail.trim().take(600),
+                sourceLabel = sourceLabel.ifBlank { origin.labelRu },
+                status = MemoryStatus.ACTIVE,
+                observedAtEpochMs = now,
+                validUntilEpochDay = validUntilEpoch,
+            )
+            val supersededIds = MemoryConsolidator.findSupersededIds(
+                incoming = entry,
+                existingActive = activeMemories,
+                explicitReplacesIds = explicitReplacesIds,
+            )
+            for (oldId in supersededIds) {
+                subjectMemoryDao.updateStatus(oldId, MemoryStatus.SUPERSEDED.name, entry.id)
+                activeMemories.removeAll { it.id == oldId }
+            }
+            subjectMemoryDao.upsert(entry.toEntity())
+            activeMemories.add(entry)
+            recordChange(
+                subjectId = subjectId,
+                subjectName = subjectName.ifBlank { "Общее" },
+                kind = ChangeEventKind.MEMORY_UPDATED,
+                title = cleanTitle.take(80),
+                detail = category.labelRu,
+            )
+        }
+
+        // Execute CREATE_SUBJECT first, then settings/sources, then deadlines/metrics/memories so same-batch references resolve cleanly
         val ordered = selected.sortedBy { p ->
             when (p.type) {
                 InboxActionType.CREATE_SUBJECT -> 0
-                InboxActionType.UPDATE_SUBJECT_SETTINGS -> 1
+                InboxActionType.UPDATE_SUBJECT_SETTINGS, InboxActionType.MARK_COURSE_COMPLETED -> 1
                 InboxActionType.ATTACH_SOURCE, InboxActionType.ATTACH_PERMANENT_SHEET -> 2
                 InboxActionType.ADD_DEADLINE, InboxActionType.COMPLETE_DEADLINE,
                 InboxActionType.ADJUST_METRIC, InboxActionType.SET_TEMPERATURE,
                 -> 3
-                InboxActionType.ADD_FACT, InboxActionType.ADD_INFO_NOTE -> 4
-                InboxActionType.DELETE_SUBJECT -> 5
+                InboxActionType.RESOLVE_MEMORY -> 4
+                InboxActionType.UPSERT_MEMORY, InboxActionType.ADD_FACT, InboxActionType.ADD_INFO_NOTE -> 5
+                InboxActionType.DELETE_SUBJECT -> 6
             }
         }
 
@@ -746,29 +855,57 @@ class SourceRepositoryImpl(
                     )
                     subjectDao.upsert(created.toEntity())
                     existingSubjects.add(created)
+                    recordChange(created.id, created.name, ChangeEventKind.SUBJECT_CREATED, "Добавлен курс: ${created.name}")
                 }
                 applied++
                 continue
             }
-            if (p.type == InboxActionType.ADD_INFO_NOTE) {
+            if (p.type == InboxActionType.ADD_INFO_NOTE || p.type == InboxActionType.UPSERT_MEMORY) {
                 val resolvedSubj = resolveTargetSubject(p)
-                val targetSubjId = resolvedSubj?.id ?: p.subjectId.takeIf { it.isNotBlank() }
-                val normTitle = p.title.trim().lowercase()
-                val existing = existingInfoNotes.firstOrNull {
-                    it.subjectId == targetSubjId && it.title.trim().lowercase() == normTitle
+                val targetSubjId = resolvedSubj?.id
+                val cat = p.memoryCategory ?: when (p.infoCategory) {
+                    io.github.deedtm.omniterm.domain.model.StudyInfoCategory.LINK,
+                    io.github.deedtm.omniterm.domain.model.StudyInfoCategory.MATERIAL,
+                    -> MemoryCategory.REFERENCE
+                    else -> MemoryCategory.LIVE_STATUS
                 }
-                val note = io.github.deedtm.omniterm.domain.model.StudyInfoNote(
-                    id = existing?.id ?: Uuid.random().toString(),
+                upsertConsolidatedMemory(
                     subjectId = targetSubjId,
-                    category = p.infoCategory,
-                    title = p.title.trim(),
-                    content = p.detail.trim(),
-                    sourceLabel = p.sourceLabel.ifBlank { "Вброс" },
-                    pinned = existing?.pinned ?: false,
-                    createdAtEpochMs = now,
-                ).toEntity()
-                studyInfoNoteDao.upsert(note)
-                if (existing == null) existingInfoNotes.add(note)
+                    subjectName = resolvedSubj?.name ?: p.subjectName,
+                    category = cat,
+                    rawTopicKey = p.topicKey,
+                    title = p.title,
+                    detail = p.detail,
+                    sourceLabel = p.sourceLabel,
+                    validUntilIsoDate = p.validUntilIsoDate,
+                    explicitReplacesIds = p.replacesMemoryIds,
+                )
+                applied++
+                continue
+            }
+            if (p.type == InboxActionType.RESOLVE_MEMORY) {
+                val resolvedSubj = resolveTargetSubject(p)
+                val hasExplicitSubjRef = p.subjectId.isNotBlank() ||
+                    (p.subjectName.isNotBlank() && !p.subjectName.equals("общее", ignoreCase = true))
+                val idsToClose = when {
+                    p.replacesMemoryIds.isNotEmpty() -> p.replacesMemoryIds
+                    hasExplicitSubjRef && resolvedSubj == null -> emptyList()
+                    else -> {
+                        val candidates = if (resolvedSubj != null) {
+                            activeMemories.filter { it.subjectId == resolvedSubj.id }
+                        } else {
+                            activeMemories.filter { it.subjectId == null }
+                        }
+                        MemoryConsolidator.findMatchingEntriesForCompletedTask(
+                            taskTitle = p.title,
+                            activeEntries = candidates,
+                        )
+                    }
+                }
+                idsToClose.forEach { oldId ->
+                    subjectMemoryDao.updateStatus(oldId, MemoryStatus.RESOLVED.name, null)
+                    activeMemories.removeAll { it.id == oldId }
+                }
                 applied++
                 continue
             }
@@ -776,7 +913,43 @@ class SourceRepositoryImpl(
             when (p.type) {
                 InboxActionType.CREATE_SUBJECT,
                 InboxActionType.ADD_INFO_NOTE,
+                InboxActionType.UPSERT_MEMORY,
+                InboxActionType.RESOLVE_MEMORY,
                 -> Unit
+                InboxActionType.MARK_COURSE_COMPLETED -> {
+                    val finalLabel = p.finalResultLabel?.takeIf { it.isNotBlank() }
+                        ?: p.targetGrade?.takeIf { it.isNotBlank() }
+                        ?: p.detail.takeIf { it.length <= 24 }
+                        ?: "Сдан"
+                    val updated = subject.copy(
+                        rules = subject.rules.copy(
+                            lifecycleStatus = CourseLifecycleStatus.COMPLETED,
+                            finalResultLabel = finalLabel,
+                            manualTemperature = null,
+                        ),
+                    )
+                    subjectDao.upsert(updated.toEntity())
+                    val idx = existingSubjects.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) existingSubjects[idx] = updated
+                    activeMemories
+                        .filter {
+                            it.subjectId == subject.id &&
+                                (it.category == MemoryCategory.LIVE_STATUS || it.category == MemoryCategory.RESULT_OVERRIDE)
+                        }
+                        .toList()
+                        .forEach { mem ->
+                            subjectMemoryDao.updateStatus(mem.id, MemoryStatus.RESOLVED.name, null)
+                            activeMemories.removeAll { it.id == mem.id }
+                        }
+                    recordChange(
+                        subjectId = subject.id,
+                        subjectName = subject.name,
+                        kind = ChangeEventKind.SUBJECT_COMPLETED,
+                        title = "Курс завершён ($finalLabel)",
+                        detail = p.title,
+                    )
+                    applied++
+                }
                 InboxActionType.UPDATE_SUBJECT_SETTINGS -> {
                     val examEpoch = p.examIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDays() }.getOrNull() }
                     val newFormat = p.assessmentFormat ?: subject.rules.assessmentFormat
@@ -788,6 +961,7 @@ class SourceRepositoryImpl(
                         subject.rules.freeformNotes.contains(p.detail, ignoreCase = true) -> subject.rules.freeformNotes
                         else -> "${subject.rules.freeformNotes}\n${p.detail}"
                     }
+                    val newLifecycle = p.lifecycleStatus ?: subject.rules.lifecycleStatus
                     val updated = subject.copy(
                         name = p.newSubjectName?.takeIf { it.isNotBlank() } ?: subject.name,
                         targetGrade = resolvedTarget,
@@ -802,6 +976,9 @@ class SourceRepositoryImpl(
                             checkingFormat = p.checkingFormat ?: subject.rules.checkingFormat,
                             freeformNotes = mergedNotes,
                             iconKey = p.iconKey ?: subject.rules.iconKey,
+                            lifecycleStatus = newLifecycle,
+                            finalResultLabel = p.finalResultLabel ?: subject.rules.finalResultLabel,
+                            manualTemperature = if (newLifecycle == CourseLifecycleStatus.COMPLETED) null else subject.rules.manualTemperature,
                             blueprint = subject.rules.blueprint?.copy(assessmentFormat = newFormat),
                         ),
                     )
@@ -812,26 +989,36 @@ class SourceRepositoryImpl(
                 }
                 InboxActionType.DELETE_SUBJECT -> {
                     subjectDao.deleteById(subject.id)
+                    subjectMemoryDao.deleteBySubjectId(subject.id)
+                    activeMemories.removeAll { it.subjectId == subject.id }
                     existingSubjects.removeAll { it.id == subject.id }
                     applied++
                 }
                 InboxActionType.ADD_FACT -> {
-                    val fact = SubjectFact(
-                        id = Uuid.random().toString(),
-                        kind = p.factKind,
+                    val cat = if (p.factKind == SubjectFactKind.ONE_OFF_RESULT) {
+                        MemoryCategory.RESULT_OVERRIDE
+                    } else {
+                        MemoryCategory.LIVE_STATUS
+                    }
+                    upsertConsolidatedMemory(
+                        subjectId = subject.id,
+                        subjectName = subject.name,
+                        category = p.memoryCategory ?: cat,
+                        rawTopicKey = p.topicKey,
                         title = p.title,
-                        summary = p.detail,
-                        createdAtEpochMs = now,
-                        resolved = false,
-                    )
-                    val updatedFacts = (listOf(fact) + subject.rules.activeFacts).take(30)
-                    subjectDao.upsert(
-                        subject.copy(rules = subject.rules.copy(activeFacts = updatedFacts)).toEntity(),
+                        detail = p.detail,
+                        sourceLabel = p.sourceLabel,
+                        validUntilIsoDate = p.validUntilIsoDate,
+                        explicitReplacesIds = p.replacesMemoryIds,
                     )
                     applied++
                 }
                 InboxActionType.ADD_DEADLINE -> {
                     val dueEpoch = p.dueIsoDate?.let { runCatching { LocalDate.parse(it).toEpochDays() }.getOrNull() }
+                    // Guard against creating past deadlines from stale chat messages
+                    if (dueEpoch != null && dueEpoch < todayEpochDay) {
+                        continue
+                    }
                     checklistDao.upsertAll(
                         listOf(
                             ChecklistItemEntity(
@@ -848,6 +1035,13 @@ class SourceRepositoryImpl(
                             ),
                         ),
                     )
+                    recordChange(
+                        subjectId = subject.id,
+                        subjectName = subject.name,
+                        kind = ChangeEventKind.DEADLINE_ADDED,
+                        title = p.title,
+                        detail = p.dueIsoDate.orEmpty(),
+                    )
                     applied++
                 }
                 InboxActionType.COMPLETE_DEADLINE -> {
@@ -862,30 +1056,35 @@ class SourceRepositoryImpl(
                             closedAny = true
                         }
                     }
-                    // Also resolve any matching active fact or record completion note
-                    val updatedFacts = subject.rules.activeFacts.map { f ->
-                        val fTitle = f.title.trim().lowercase()
-                        if (!f.resolved && needle.isNotEmpty() && (fTitle.contains(needle) || needle.contains(fTitle))) {
-                            closedAny = true
-                            f.copy(resolved = true)
-                        } else {
-                            f
-                        }
+                    val matchingMemories = MemoryConsolidator.findMatchingEntriesForCompletedTask(
+                        taskTitle = p.title,
+                        activeEntries = activeMemories.filter { it.subjectId == subject.id },
+                    )
+                    matchingMemories.forEach { memId ->
+                        subjectMemoryDao.updateStatus(memId, MemoryStatus.RESOLVED.name, null)
+                        activeMemories.removeAll { it.id == memId }
+                        closedAny = true
                     }
-                    val finalFacts = if (closedAny) {
-                        updatedFacts
-                    } else {
-                        val doneFact = SubjectFact(
-                            id = Uuid.random().toString(),
-                            kind = SubjectFactKind.STATUS_NOTE,
+                    if (!closedAny && p.detail.isNotBlank()) {
+                        upsertConsolidatedMemory(
+                            subjectId = subject.id,
+                            subjectName = subject.name,
+                            category = MemoryCategory.RESULT_OVERRIDE,
+                            rawTopicKey = p.topicKey,
                             title = "Сдано: ${p.title}",
-                            summary = p.detail,
-                            createdAtEpochMs = now,
-                            resolved = false,
+                            detail = p.detail,
+                            sourceLabel = p.sourceLabel,
+                            validUntilIsoDate = p.validUntilIsoDate,
+                            explicitReplacesIds = p.replacesMemoryIds,
                         )
-                        (listOf(doneFact) + updatedFacts).take(30)
                     }
-                    subjectDao.upsert(subject.copy(rules = subject.rules.copy(activeFacts = finalFacts)).toEntity())
+                    recordChange(
+                        subjectId = subject.id,
+                        subjectName = subject.name,
+                        kind = ChangeEventKind.DEADLINE_COMPLETED,
+                        title = "Закрыто: ${p.title}",
+                        detail = p.detail.take(80),
+                    )
                     applied++
                 }
                 InboxActionType.ADJUST_METRIC -> {
@@ -899,17 +1098,24 @@ class SourceRepositoryImpl(
                             updatedAtEpochMs = now,
                         )
                         metricDao.upsert(updatedMetric.toEntity())
-                    } else {
-                        val fact = SubjectFact(
-                            id = Uuid.random().toString(),
-                            kind = p.factKind,
-                            title = p.title,
-                            summary = p.detail.ifBlank { "Корректировка: ${if (delta >= 0) "+" else ""}${formatCompactNumber(delta)}" },
-                            createdAtEpochMs = now,
-                            resolved = false,
+                        recordChange(
+                            subjectId = subject.id,
+                            subjectName = subject.name,
+                            kind = ChangeEventKind.METRIC_CHANGED,
+                            title = "${targetMetric.title}: ${if (delta >= 0) "+" else ""}${formatCompactNumber(delta)}",
+                            delta = delta,
                         )
-                        subjectDao.upsert(
-                            subject.copy(rules = subject.rules.copy(activeFacts = listOf(fact) + subject.rules.activeFacts)).toEntity(),
+                    } else {
+                        upsertConsolidatedMemory(
+                            subjectId = subject.id,
+                            subjectName = subject.name,
+                            category = MemoryCategory.RESULT_OVERRIDE,
+                            rawTopicKey = p.topicKey,
+                            title = p.title,
+                            detail = p.detail.ifBlank { "Корректировка: ${if (delta >= 0) "+" else ""}${formatCompactNumber(delta)}" },
+                            sourceLabel = p.sourceLabel,
+                            validUntilIsoDate = p.validUntilIsoDate,
+                            explicitReplacesIds = p.replacesMemoryIds,
                         )
                     }
                     applied++
@@ -946,10 +1152,14 @@ class SourceRepositoryImpl(
                         location = url,
                     )
                     dataSourceDao.upsert(src.toEntity())
-                    runCatching { syncSource(src.id, allowLlmNormalization = false) }
+                    runCatching { syncSource(src.id, allowLlmNormalization = false, allowAiSheetEvaluation = false) }
                     applied++
                 }
             }
+        }
+        if (newChangeEvents.isNotEmpty()) {
+            changeEventDao.insertAll(newChangeEvents.map { it.toEntity() })
+            changeEventDao.trimExcess()
         }
         AppResult.Success(applied)
     }
@@ -1041,6 +1251,8 @@ class SourceRepositoryImpl(
             }
         }
 
+        ensureLegacyFactsMigrated(listOf(freshSubject), now)
+        val subjectMemories = subjectMemoryDao.observeBySubject(freshSubject.id).first().map { it.toDomain() }
         val (sysPrompt, usrPrompt) = CourseBlueprintPromptBuilder.buildCompilePrompt(
             profile = profile,
             subject = freshSubject,
@@ -1051,6 +1263,8 @@ class SourceRepositoryImpl(
             anonymize = anonymizeCloud,
             compactMode = compact,
             todayIsoDate = today.toString(),
+            memoryEntries = subjectMemories,
+            todayEpochDay = today.toEpochDays(),
         )
 
         val maxTokens = if (compact) 700 else 2048
@@ -1149,7 +1363,15 @@ class SourceRepositoryImpl(
                 defaultTaskRetakePolicy = resolvedDefaultPolicy,
                 headerFingerprint = baseline.headerFingerprint,
             )
-            applyMappingAndPersist(src, fetched, resolvedMapping, profile, now, forceAiReevaluate = true)
+            applyMappingAndPersist(
+                source = src,
+                fetched = fetched,
+                mapping = resolvedMapping,
+                profile = profile,
+                now = now,
+                forceAiReevaluate = false,
+                allowAiSheetEvaluation = true,
+            )
         }
 
         syncExtractedSheetEventsForSourceId(
@@ -1354,6 +1576,13 @@ class SourceRepositoryImpl(
             return emptyList()
         }
         val modelId = cfg.activeModel()
+        val profile = preferencesStore.observeProfile().first()
+        val anonymize = profile.anonymizeCloudPrompts && !providerType.isLocal
+        val safeScheduleText = if (anonymize) {
+            PromptAnonymizer.anonymizeText(compactScheduleText, profile.fullName, profile.groupCode)
+        } else {
+            compactScheduleText
+        }
         val sys = """
 Извлеки список уникальных учебных предметов из текста расписания.
 Верни СТРОГО JSON без markdown:
@@ -1361,8 +1590,8 @@ class SourceRepositoryImpl(
 Дни недели: 1=Пн..7=Вс. Игнорируй номера аудиторий, ФИО преподавателей и названия дней недели.
         """.trimIndent()
         val usr = buildString {
-            if (groupCode.isNotBlank()) appendLine("Группа: $groupCode")
-            append(compactScheduleText)
+            if (!anonymize && groupCode.isNotBlank()) appendLine("Группа: $groupCode")
+            append(safeScheduleText)
         }
         val res = llm.completeJson(sys, usr, modelId, maxOutputTokens = if (providerType.isLocal) 500 else 1200)
         val raw = (res as? AppResult.Success)?.value?.content ?: return emptyList()
@@ -1420,6 +1649,7 @@ class SourceRepositoryImpl(
         source: DataSource,
         profile: StudentProfile,
         now: Long,
+        allowAiSheetEvaluation: Boolean = false,
     ): DataSource {
         val fetched = fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
         val existingMapping = source.schemaMappingJson?.let {
@@ -1471,7 +1701,15 @@ class SourceRepositoryImpl(
             status = SyncStatus.SYNCED
         }
 
-        applyMappingAndPersist(source, fetched, chosenMapping, profile, now, overrideStatus = status)
+        applyMappingAndPersist(
+            source = source,
+            fetched = fetched,
+            mapping = chosenMapping,
+            profile = profile,
+            now = now,
+            overrideStatus = status,
+            allowAiSheetEvaluation = allowAiSheetEvaluation,
+        )
         return dataSourceDao.getById(source.id)?.toDomain() ?: source.copy(syncStatus = status)
     }
 
@@ -1496,11 +1734,19 @@ class SourceRepositoryImpl(
             return null
         }
         val modelId = cfg.activeModel()
+        val profile = preferencesStore.observeProfile().first()
+        val anonymize = profile.anonymizeCloudPrompts && !providerType.isLocal
+        val todayEpochDay = DateTimeUtils.currentLocalDate().toEpochDays()
+        val memories = subject?.let { subjectMemoryDao.observeBySubject(it.id).first().map { m -> m.toDomain() } }.orEmpty()
         val (sysPrompt, usrPrompt) = io.github.deedtm.omniterm.domain.engine.AiSheetEvaluationPromptBuilder.build(
             subject = subject,
             sourceTitle = source.title,
             groupSliceText = slice.sliceText,
             todayIsoDate = todayIsoDate,
+            profile = profile,
+            anonymize = anonymize,
+            memoryEntries = memories,
+            todayEpochDay = todayEpochDay,
         )
 
         val maxOut = if (providerType.isLocal) 512 else 1400
@@ -1647,10 +1893,32 @@ class SourceRepositoryImpl(
         now: Long,
         overrideStatus: SyncStatus = SyncStatus.SYNCED,
         forceAiReevaluate: Boolean = false,
+        allowAiSheetEvaluation: Boolean = false,
     ): CanonicalGradeSummary {
         val previous = gradeSnapshotDao.getBySourceId(source.id)?.toDomain()
         val subject = subjectDao.getById(source.subjectId)?.toDomain()
         val today = DateTimeUtils.currentLocalDate()
+        val todayEpochDay = today.toEpochDays()
+        if (subject != null) {
+            ensureLegacyFactsMigrated(listOf(subject), now)
+        }
+        val subjectMemories = subject?.let {
+            subjectMemoryDao.observeBySubject(it.id).first().map { m -> m.toDomain() }
+        }.orEmpty()
+
+        val deterministicSummary = CanonicalSheetApplier.apply(
+            sourceId = source.id,
+            sourceTitle = source.title,
+            rows = fetched.rows,
+            mapping = mapping,
+            userFullName = profile.fullName,
+            userGroupCode = profile.groupCode,
+            previousScore = previous?.studentScore,
+            nowEpochMs = now,
+            cellColors = fetched.cellColors,
+            secondaryTabs = fetched.secondaryTabs,
+        )
+
         val groupSlice = io.github.deedtm.omniterm.data.parser.sheets.GroupSliceExtractor.extract(
             tabName = fetched.selectedTab ?: source.title,
             rows = fetched.rows,
@@ -1660,12 +1928,21 @@ class SourceRepositoryImpl(
             userGroupCode = profile.groupCode,
         )
         val rulesFingerprint = subject?.let { s ->
-            val factsSig = s.rules.activeFacts.filter { !it.resolved }.take(8).joinToString(";") { "${it.id}:${it.title}" }
-            "${s.rules.gradingSystem}|${s.rules.passThreshold}|${s.rules.checkingFormat}|${s.rules.freeformNotes.take(400)}|${s.rules.blueprint?.gradingSummary.orEmpty()}|$factsSig"
+            val memSig = subjectMemories
+                .filter { it.category.feedsPlanner && it.decayTier(todayEpochDay) != MemoryDecayTier.EXPIRED }
+                .take(8)
+                .joinToString(";") { "${it.id}:${it.title}" }
+            "${s.rules.gradingSystem}|${s.rules.passThreshold}|${s.rules.checkingFormat}|${s.rules.freeformNotes.take(400)}|${s.rules.blueprint?.gradingSummary.orEmpty()}|$memSig"
         }.orEmpty()
         val effectiveSliceHash = ContentHasher.sha256("${groupSlice.sliceHash}|$rulesFingerprint")
 
+        val sheetNeedsAi = forceAiReevaluate ||
+            deterministicSummary.studentScore == null ||
+            (mapping.totalScoreMode == TotalScoreMode.SINGLE_COLUMN && mapping.totalScoreColumnIndex == null)
+
         val aiEvaluatedSummary: CanonicalGradeSummary? = if (
+            allowAiSheetEvaluation &&
+            sheetNeedsAi &&
             mapping.generatedBy != "MANUAL" &&
             mapping.sheetKind == SheetKind.GRADE_TABLE &&
             groupSlice.hasStudentRow &&
@@ -1688,18 +1965,44 @@ class SourceRepositoryImpl(
             null
         }
 
-        val baseSummary = aiEvaluatedSummary ?: CanonicalSheetApplier.apply(
-            sourceId = source.id,
-            sourceTitle = source.title,
-            rows = fetched.rows,
-            mapping = mapping,
-            userFullName = profile.fullName,
-            userGroupCode = profile.groupCode,
-            previousScore = previous?.studentScore,
-            nowEpochMs = now,
-            cellColors = fetched.cellColors,
-            secondaryTabs = fetched.secondaryTabs,
-        )
+        // Merge AI results onto deterministic summary so we never discard deterministic P25/P75/task metadata
+        val baseSummary = if (aiEvaluatedSummary != null) {
+            deterministicSummary.copy(
+                studentScore = aiEvaluatedSummary.studentScore ?: deterministicSummary.studentScore,
+                maxScore = aiEvaluatedSummary.maxScore ?: deterministicSummary.maxScore,
+                gradeLabel = aiEvaluatedSummary.gradeLabel.ifBlank { deterministicSummary.gradeLabel },
+                admissionStatus = aiEvaluatedSummary.admissionStatus.ifBlank { deterministicSummary.admissionStatus },
+                groupMedian = aiEvaluatedSummary.groupMedian ?: deterministicSummary.groupMedian,
+                groupMax = aiEvaluatedSummary.groupMax ?: deterministicSummary.groupMax,
+                studentPercentile = aiEvaluatedSummary.studentPercentile ?: deterministicSummary.studentPercentile,
+                deltaFromMedian = aiEvaluatedSummary.deltaFromMedian ?: deterministicSummary.deltaFromMedian,
+                scoreDeltaSinceLastSync = aiEvaluatedSummary.scoreDeltaSinceLastSync ?: deterministicSummary.scoreDeltaSinceLastSync,
+                taskComparisons = aiEvaluatedSummary.taskComparisons.ifEmpty { deterministicSummary.taskComparisons },
+                aiEvaluatedSliceHash = aiEvaluatedSummary.aiEvaluatedSliceHash,
+                aiSummaryNote = aiEvaluatedSummary.aiSummaryNote.ifBlank { deterministicSummary.aiSummaryNote },
+                rawStudentRowDigest = aiEvaluatedSummary.rawStudentRowDigest.ifBlank { deterministicSummary.rawStudentRowDigest },
+            )
+        } else {
+            deterministicSummary
+        }
+
+        // Strictly LOCAL-ONLY peer standings extraction (never leaves device / never in prompts or backups)
+        val roster = runCatching {
+            GroupRosterExtractor.extract(
+                sourceId = source.id,
+                subjectId = source.subjectId,
+                sourceTitle = source.title,
+                rows = fetched.rows,
+                mapping = mapping,
+                userFullName = profile.fullName,
+                userGroupCode = profile.groupCode,
+                nowEpochMs = now,
+                cellColors = fetched.cellColors,
+            )
+        }.getOrNull()
+        if (roster != null) {
+            groupRosterDao.upsert(roster.toEntity())
+        }
 
         val extraSummaries = mutableListOf<String>()
         val extraColumnHeaders = mutableListOf<String>()
@@ -1766,6 +2069,8 @@ class SourceRepositoryImpl(
         val summary = baseSummary.copy(
             availableColumnHeaders = (baseSummary.availableColumnHeaders + extraColumnHeaders).distinct(),
             extraTabsSummary = extraSummaries,
+            studentRank = roster?.currentUserRank ?: baseSummary.studentRank,
+            lastSyncedEpochMs = now,
         )
 
         // Semantic equality check: if only volatile timestamp cells changed and canonical student/group
@@ -1774,6 +2079,64 @@ class SourceRepositoryImpl(
         val semanticOld = previous?.let(::semanticSummaryFingerprint)
         if (semanticOld == null || semanticOld != semanticNew) {
             gradeSnapshotDao.upsert(summary.toEntity(source.subjectId))
+            val diffs = GradeSummaryDiffEngine.computeDiffs(
+                subject = subject,
+                previous = previous,
+                current = summary,
+                nowEpochMs = now,
+            )
+            if (diffs.isNotEmpty()) {
+                changeEventDao.insertAll(diffs.map { it.toEntity() })
+                changeEventDao.trimExcess()
+            }
+            val prevScore = previous?.studentScore
+            val currScore = summary.studentScore
+            val scoreImproved = prevScore != null &&
+                currScore != null &&
+                currScore > prevScore + 0.05
+            MemoryConsolidator.findAutoResolvedScoreOverrides(
+                activeEntries = subjectMemories,
+                sheetUpdatedAtEpochMs = now,
+                scoreImproved = scoreImproved,
+            ).forEach { memId ->
+                subjectMemoryDao.updateStatus(memId, MemoryStatus.RESOLVED.name, null)
+            }
+        }
+
+        // Persist daily GradeHistoryPoint (and ensure initial backfill when history is empty)
+        if (summary.studentScore != null || summary.studentPercentile != null) {
+            if (previous != null && gradeHistoryDao.countForSource(source.id) == 0 && previous.updatedAtEpochMs > 0L) {
+                gradeHistoryDao.upsert(
+                    GradeHistoryPoint(
+                        sourceId = source.id,
+                        subjectId = source.subjectId,
+                        epochDay = previous.updatedAtEpochMs / 86_400_000L,
+                        studentScore = previous.studentScore,
+                        maxScore = previous.maxScore,
+                        groupMedian = previous.groupMedian,
+                        groupP25 = previous.groupP25,
+                        groupP75 = previous.groupP75,
+                        studentPercentile = previous.studentPercentile,
+                        gradeLabel = previous.gradeLabel,
+                        recordedAtEpochMs = previous.updatedAtEpochMs,
+                    ).toEntity(),
+                )
+            }
+            gradeHistoryDao.upsert(
+                GradeHistoryPoint(
+                    sourceId = source.id,
+                    subjectId = source.subjectId,
+                    epochDay = todayEpochDay,
+                    studentScore = summary.studentScore,
+                    maxScore = summary.maxScore,
+                    groupMedian = summary.groupMedian,
+                    groupP25 = summary.groupP25,
+                    groupP75 = summary.groupP75,
+                    studentPercentile = summary.studentPercentile,
+                    gradeLabel = summary.gradeLabel,
+                    recordedAtEpochMs = now,
+                ).toEntity(),
+            )
         }
         syncLinkedMetrics(source, fetched, mapping, summary, secondaryRowValues, profile, now)
         syncExtractedSheetEvents(
@@ -1901,9 +2264,45 @@ class SourceRepositoryImpl(
     private fun semanticSummaryFingerprint(summary: CanonicalGradeSummary): String {
         val normalized = summary.copy(
             updatedAtEpochMs = 0L,
+            lastSyncedEpochMs = 0L,
             scoreDeltaSinceLastSync = null,
         )
         return ContentHasher.sha256(dataJson.encodeToString(normalized))
+    }
+
+    /**
+     * Idempotently backfills any legacy `Subject.rules.activeFacts` into unified `subject_memory`.
+     */
+    private suspend fun ensureLegacyFactsMigrated(subjects: List<Subject>, nowEpochMs: Long) {
+        val existingIds = subjectMemoryDao.getAllOnce().map { it.id }.toSet()
+        val toInsert = mutableListOf<SubjectMemoryEntry>()
+        subjects.forEach { subj ->
+            subj.rules.activeFacts.forEach { fact ->
+                val memId = "fact_${fact.id}"
+                if (memId in existingIds) return@forEach
+                val cat = if (fact.kind == SubjectFactKind.ONE_OFF_RESULT) {
+                    MemoryCategory.RESULT_OVERRIDE
+                } else {
+                    MemoryCategory.LIVE_STATUS
+                }
+                toInsert.add(
+                    SubjectMemoryEntry(
+                        id = memId,
+                        subjectId = subj.id,
+                        category = cat,
+                        topicKey = MemoryConsolidator.normalizeTopicKey(fact.title, cat),
+                        title = fact.title,
+                        detail = fact.summary,
+                        sourceLabel = fact.kind.labelRu,
+                        status = if (fact.resolved) MemoryStatus.RESOLVED else MemoryStatus.ACTIVE,
+                        observedAtEpochMs = if (fact.createdAtEpochMs > 0L) fact.createdAtEpochMs else nowEpochMs,
+                    ),
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            subjectMemoryDao.upsertAll(toInsert.map { it.toEntity() })
+        }
     }
 
     private suspend fun syncLocalPdf(source: DataSource, now: Long): DataSource {
@@ -2424,11 +2823,20 @@ class SourceRepositoryImpl(
             if (pctStr.isNotEmpty()) add("перц=$pctStr")
         }.joinToString(", ").ifBlank { "строк: ${rows.size}" }
 
-        // Also include a compact preview of top rows in case it's a schedule table rather than a gradebook
-        val previewText = rows.take(25).mapNotNull { row ->
-            val joined = row.take(8).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" | ")
-            joined.takeIf { it.isNotBlank() }
-        }.joinToString("\n").take(2_500)
+        // Avoid leaking classmate names & grades from local gradebooks to cloud LLM prompts.
+        // Only send a top-row preview when the table is NOT a student roster (e.g. a schedule).
+        val isRoster = summary.matchedStudentDisplay.isNotBlank() ||
+            HeuristicSheetSchemaDetector.isStudentRoster(rows) ||
+            mapping.sumScoreColumnIndices.isNotEmpty() ||
+            (rows.size >= 3 && mapping.nameColumnIndex >= 0)
+        val previewText = if (isRoster) {
+            ""
+        } else {
+            rows.take(25).mapNotNull { row ->
+                val joined = row.take(8).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" | ")
+                joined.takeIf { it.isNotBlank() }
+            }.joinToString("\n").take(2_500)
+        }
 
         return OneOffSheetExtract(
             url = "local://$title",
@@ -2440,6 +2848,26 @@ class SourceRepositoryImpl(
             percentileText = pctStr,
             compactSummary = compact,
         ) to previewText
+    }
+
+    private fun isDisallowedFetchHost(url: String): Boolean {
+        val host = url.substringAfter("://", "")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringBefore(':')
+            .lowercase()
+            .trim('[', ']')
+        if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return true
+        if (host == "127.0.0.1" || host == "0.0.0.0" || host == "::1") return true
+        val octets = host.split('.').mapNotNull { it.toIntOrNull() }
+        if (octets.size == 4) {
+            val (a, b) = octets[0] to octets[1]
+            if (a == 10 || a == 127 || (a == 169 && b == 254) || (a == 172 && b in 16..31) || (a == 192 && b == 168)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun rowSignature(rows: List<List<String>>): String {

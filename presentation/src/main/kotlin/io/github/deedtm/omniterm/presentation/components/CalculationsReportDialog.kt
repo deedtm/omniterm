@@ -165,9 +165,13 @@ fun CalculationsReportDialog(
                         ) {
                             Button(
                                 onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("OmniTerm расчёты", reportText))
-                                    onNotify("Отчёт скопирован в буфер обмена")
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    if (cm != null) {
+                                        cm.setPrimaryClip(ClipData.newPlainText("OmniTerm расчёты", reportText))
+                                        onNotify("Отчёт скопирован в буфер обмена")
+                                    } else {
+                                        onNotify("Буфер обмена недоступен")
+                                    }
                                 },
                                 enabled = reportText.isNotEmpty(),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

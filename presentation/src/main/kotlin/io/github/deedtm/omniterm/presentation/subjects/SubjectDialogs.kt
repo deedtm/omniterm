@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import io.github.deedtm.omniterm.designsystem.components.SubjectIconCatalog
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Event
@@ -293,7 +295,10 @@ fun AddUrlSourceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(title, url, selectedType) }) {
+            TextButton(
+                onClick = { onConfirm(title, url, selectedType) },
+                enabled = url.isNotBlank(),
+            ) {
                 Text("Добавить", maxLines = 1, softWrap = false)
             }
         },
@@ -442,6 +447,7 @@ fun AddDeadlineDialog(
                         if (hasPenalty) maxLateStr.toIntOrNull() else null,
                     )
                 },
+                enabled = title.isNotBlank(),
             ) {
                 Text("Добавить", maxLines = 1, softWrap = false)
             }
@@ -649,6 +655,7 @@ fun AddEditMetricDialog(
 fun SchemaMappingEditorDialog(
     source: DataSource,
     initialMapping: SheetSchemaMapping,
+    availableColumns: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSaveManual: (SheetSchemaMapping) -> Unit,
     onTriggerAiInfer: () -> Unit,
@@ -662,17 +669,22 @@ fun SchemaMappingEditorDialog(
     var admissionCol by remember { mutableStateOf(initialMapping.admissionColumnIndex?.toString().orEmpty()) }
     var commentCols by remember { mutableStateOf(initialMapping.commentColumnIndices.joinToString(",")) }
     var useColorEval by remember { mutableStateOf(initialMapping.useColorBasedEvaluation) }
+    var showAdvanced by remember { mutableStateOf(availableColumns.isEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Колонки: ${source.title}", maxLines = 1) },
+        title = { Text("Колонки: ${source.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Индексы колонок с нуля (0=A, 1=B, 2=C).",
+                    if (availableColumns.isNotEmpty()) {
+                        "Выберите заголовки колонок из таблицы."
+                    } else {
+                        "Индексы колонок с нуля (0=A, 1=B, 2=C)."
+                    },
                     style = MaterialTheme.typography.labelMedium,
                 )
                 Row(
@@ -694,61 +706,118 @@ fun SchemaMappingEditorDialog(
                         label = { Text("Программа", maxLines = 1, softWrap = false) },
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = dataStartRow,
-                        onValueChange = { dataStartRow = it.filter(Char::isDigit) },
-                        label = { Text("1-я строка") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
+                if (availableColumns.isNotEmpty()) {
+                    ColumnDropdownField(
+                        label = "ФИО",
+                        selectedIndex = nameCol.toIntOrNull(),
+                        columns = availableColumns,
+                        allowNone = false,
+                        onSelect = { nameCol = it?.toString().orEmpty() },
                     )
+                    ColumnDropdownField(
+                        label = "Группа",
+                        selectedIndex = groupCol.toIntOrNull(),
+                        columns = availableColumns,
+                        allowNone = true,
+                        onSelect = { groupCol = it?.toString().orEmpty() },
+                    )
+                    ColumnDropdownField(
+                        label = "Итоговый балл",
+                        selectedIndex = totalCol.toIntOrNull(),
+                        columns = availableColumns,
+                        allowNone = true,
+                        onSelect = { totalCol = it?.toString().orEmpty() },
+                    )
+                    ColumnDropdownField(
+                        label = "Оценка",
+                        selectedIndex = gradeCol.toIntOrNull(),
+                        columns = availableColumns,
+                        allowNone = true,
+                        onSelect = { gradeCol = it?.toString().orEmpty() },
+                    )
+                    ColumnDropdownField(
+                        label = "Допуск",
+                        selectedIndex = admissionCol.toIntOrNull(),
+                        columns = availableColumns,
+                        allowNone = true,
+                        onSelect = { admissionCol = it?.toString().orEmpty() },
+                    )
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) "Скрыть дополнительно" else "Дополнительно")
+                    }
+                    if (showAdvanced) {
+                        OutlinedTextField(
+                            value = dataStartRow,
+                            onValueChange = { dataStartRow = it.filter(Char::isDigit) },
+                            label = { Text("1-я строка данных") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = commentCols,
+                            onValueChange = { commentCols = it },
+                            label = { Text("Комментарии (индексы: 0,1...)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = dataStartRow,
+                            onValueChange = { dataStartRow = it.filter(Char::isDigit) },
+                            label = { Text("1-я строка") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = nameCol,
+                            onValueChange = { nameCol = it.filter(Char::isDigit) },
+                            label = { Text("ФИО") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = groupCol,
+                            onValueChange = { groupCol = it.filter(Char::isDigit) },
+                            label = { Text("Группа") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = totalCol,
+                            onValueChange = { totalCol = it.filter(Char::isDigit) },
+                            label = { Text("Итог") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = gradeCol,
+                            onValueChange = { gradeCol = it.filter(Char::isDigit) },
+                            label = { Text("Оценка") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = admissionCol,
+                            onValueChange = { admissionCol = it.filter(Char::isDigit) },
+                            label = { Text("Допуск") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     OutlinedTextField(
-                        value = nameCol,
-                        onValueChange = { nameCol = it.filter(Char::isDigit) },
-                        label = { Text("ФИО") },
+                        value = commentCols,
+                        onValueChange = { commentCols = it },
+                        label = { Text("Комментарии (индексы: 0,1...)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = groupCol,
-                        onValueChange = { groupCol = it.filter(Char::isDigit) },
-                        label = { Text("Группа") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = totalCol,
-                        onValueChange = { totalCol = it.filter(Char::isDigit) },
-                        label = { Text("Итог") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = gradeCol,
-                        onValueChange = { gradeCol = it.filter(Char::isDigit) },
-                        label = { Text("Оценка") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = admissionCol,
-                        onValueChange = { admissionCol = it.filter(Char::isDigit) },
-                        label = { Text("Допуск") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                OutlinedTextField(
-                    value = commentCols,
-                    onValueChange = { commentCols = it },
-                    label = { Text("Комментарии (0,1...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 TextButton(onClick = onTriggerAiInfer) {
                     Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -780,6 +849,77 @@ fun SchemaMappingEditorDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть", maxLines = 1, softWrap = false) }
         },
     )
+}
+
+@Composable
+private fun ColumnDropdownField(
+    label: String,
+    selectedIndex: Int?,
+    columns: List<String>,
+    allowNone: Boolean,
+    onSelect: (Int?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val display = selectedIndex?.let { idx ->
+        val letter = indexToColLetter(idx)
+        val header = columns.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "Колонка $idx"
+        "$letter · $header"
+    } ?: "Не выбрано"
+
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "$label: $display",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Outlined.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 300.dp),
+        ) {
+            if (allowNone) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Не выбрано") },
+                    onClick = {
+                        expanded = false
+                        onSelect(null)
+                    },
+                )
+            }
+            columns.forEachIndexed { idx, header ->
+                val title = header.ifBlank { "Колонка $idx" }
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("${indexToColLetter(idx)} · $title", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    onClick = {
+                        expanded = false
+                        onSelect(idx)
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun indexToColLetter(index: Int): String {
+    var n = index
+    val sb = StringBuilder()
+    do {
+        sb.append(('A' + (n % 26)))
+        n = n / 26 - 1
+    } while (n >= 0)
+    return sb.reverse().toString()
 }
 
 @Composable
@@ -922,7 +1062,14 @@ fun ImportScheduleDialog(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            val mime = context.contentResolver.getType(uri).orEmpty().ifBlank { "text/html" }
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                .orEmpty().ifBlank { "text/html" }
             val name = runCatching {
                 context.contentResolver.query(
                     uri,

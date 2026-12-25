@@ -6,26 +6,29 @@ import io.github.deedtm.omniterm.domain.engine.PromptBudgetBuilder
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
 import io.github.deedtm.omniterm.domain.usecase.ApplyInboxProposalsUseCase
 import io.github.deedtm.omniterm.domain.usecase.AttachLocalDocumentUseCase
+import io.github.deedtm.omniterm.domain.usecase.BuildWidgetSnapshotUseCase
 import io.github.deedtm.omniterm.domain.usecase.CompileAllSubjectsWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.CompileSubjectBlueprintUseCase
 import io.github.deedtm.omniterm.domain.usecase.ExportBackupUseCase
 import io.github.deedtm.omniterm.domain.usecase.ExportCalculationsReportUseCase
+import io.github.deedtm.omniterm.domain.usecase.ExportCalendarIcsUseCase
 import io.github.deedtm.omniterm.domain.usecase.GenerateAiStudyPlanUseCase
 import io.github.deedtm.omniterm.domain.usecase.ImportBackupUseCase
 import io.github.deedtm.omniterm.domain.usecase.ImportSubjectsFromScheduleUseCase
 import io.github.deedtm.omniterm.domain.usecase.InferSheetSchemaWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.NormalizeMaterialWithAiUseCase
+import io.github.deedtm.omniterm.domain.usecase.ObserveCalendarScheduleUseCase
+import io.github.deedtm.omniterm.domain.usecase.ObserveChangeFeedUseCase
 import io.github.deedtm.omniterm.domain.usecase.ObserveDashboardUseCase
 import io.github.deedtm.omniterm.domain.usecase.ParseInboxWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.PreviewAiPlanGenerationUseCase
 import io.github.deedtm.omniterm.domain.usecase.SyncAllSourcesUseCase
 import io.github.deedtm.omniterm.domain.usecase.SyncSourceUseCase
 import io.github.deedtm.omniterm.presentation.RootViewModel
+import io.github.deedtm.omniterm.presentation.calendar.WeekCalendarViewModel
 import io.github.deedtm.omniterm.presentation.dashboard.DashboardViewModel
 import io.github.deedtm.omniterm.presentation.inbox.SharedInboxHolder
-import io.github.deedtm.omniterm.presentation.info.InfoViewModel
 import io.github.deedtm.omniterm.presentation.onboarding.OnboardingViewModel
-import io.github.deedtm.omniterm.presentation.plan.PlanViewModel
 import io.github.deedtm.omniterm.presentation.settings.SettingsViewModel
 import io.github.deedtm.omniterm.presentation.subjects.SubjectDetailViewModel
 import io.github.deedtm.omniterm.presentation.subjects.SubjectsViewModel
@@ -40,6 +43,10 @@ val domainModule = module {
     single { PromptBudgetBuilder() }
 
     factoryOf(::ObserveDashboardUseCase)
+    factoryOf(::ObserveCalendarScheduleUseCase)
+    factoryOf(::ExportCalendarIcsUseCase)
+    factoryOf(::ObserveChangeFeedUseCase)
+    factoryOf(::BuildWidgetSnapshotUseCase)
     factoryOf(::SyncSourceUseCase)
     factoryOf(::SyncAllSourcesUseCase)
     factoryOf(::InferSheetSchemaWithAiUseCase)
@@ -62,12 +69,15 @@ val presentationModule = module {
     viewModelOf(::RootViewModel)
     viewModelOf(::OnboardingViewModel)
     viewModelOf(::DashboardViewModel)
+    viewModelOf(::WeekCalendarViewModel)
     viewModelOf(::SubjectsViewModel)
     viewModel { (subjectId: String) ->
         SubjectDetailViewModel(
             subjectId = subjectId,
             subjectRepository = get(),
             sourceRepository = get(),
+            subjectMemoryRepository = get(),
+            analyticsRepository = get(),
             profileRepository = get(),
             priorityEngine = get(),
             syncSource = get(),
@@ -80,8 +90,6 @@ val presentationModule = module {
             aiJobTracker = get(),
         )
     }
-    viewModelOf(::PlanViewModel)
-    viewModelOf(::InfoViewModel)
     viewModel {
         val ctx = androidContext()
         SettingsViewModel(

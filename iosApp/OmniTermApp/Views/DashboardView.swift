@@ -6,6 +6,9 @@ struct DashboardView: View {
     @Environment(AppStore.self) private var store
     @Binding var selectedTab: Int
     @State private var isGeneratingPlan: Bool = false
+    @State private var showChangesSheet: Bool = false
+    @State private var navSubject: Subject? = nil
+    @State private var showNavSubject: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -18,12 +21,14 @@ struct DashboardView: View {
                             Text("Импортируйте расписание, добавьте предметы вручную или отправьте всё одним сообщением во «Вброс».")
                         } actions: {
                             Button("Открыть Вброс") {
-                                selectedTab = 2
+                                store.pendingInboxText = ""
+                                store.pendingInboxAttachments = []
+                                store.showInboxSheet = true
                             }
                             .omniProminentButtonStyle()
 
-                            Button("Перейти к предметам") {
-                                selectedTab = 1
+                            Button("Перейти к курсам") {
+                                selectedTab = 2
                             }
                             .omniSecondaryButtonStyle()
                         }
@@ -31,13 +36,18 @@ struct DashboardView: View {
                     } else {
                         summaryStrip
 
+                        if !store.changeEvents.isEmpty {
+                            changesStrip
+                        }
+
                         if let plan = store.dashboard.latestAiPlan {
                             aiPlanCard(plan)
                         } else {
                             generatePlanPromptCard
                         }
 
-                        if !store.dashboard.topActionItems.isEmpty {
+                        if !store.dashboard.topActionItems.isEmpty &&
+                            (store.dashboard.latestAiPlan?.prioritizedTasks.isEmpty ?? true) {
                             topActionsCard
                         }
 
@@ -68,7 +78,48 @@ struct DashboardView: View {
                     .accessibilityLabel("Обновить данные и план ИИ")
                 }
             }
+            .sheet(isPresented: $showChangesSheet) {
+                ChangeFeedView { subjectId in
+                    if let subj = store.dashboard.subjects.first(where: { $0.id == subjectId }) {
+                        navSubject = subj
+                        showNavSubject = true
+                    }
+                }
+            }
+            .navigationDestination(isPresented: $showNavSubject) {
+                if let subj = navSubject {
+                    SubjectDetailView(subject: subj)
+                }
+            }
         }
+    }
+
+    private var changesStrip: some View {
+        Button {
+            showChangesSheet = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .foregroundStyle(store.unreadChangesCount > 0 ? Color.accentColor : .secondary)
+                Text(store.unreadChangesCount > 0 ? "Что изменилось (\(store.unreadChangesCount))" : "Что изменилось")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if let latest = store.changeEvents.first {
+                    Text(latest.title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var summaryStrip: some View {
@@ -78,9 +129,9 @@ struct DashboardView: View {
         let calmCount = statuses.filter { $0.temperature == .calm }.count
 
         return HStack(spacing: 10) {
-            SummaryMetricPill(title: "Горит", count: burningCount, tint: burningCount > 0 ? .red : .secondary, icon: "flame.fill")
-            SummaryMetricPill(title: "Внимание", count: attentionCount, tint: attentionCount > 0 ? .orange : .secondary, icon: "exclamationmark.triangle.fill")
-            SummaryMetricPill(title: "Спокойно", count: calmCount, tint: .green, icon: "checkmark.seal.fill")
+            SummaryMetricPill(title: "Срочно", count: burningCount, tint: burningCount > 0 ? OmniCalmPalette.urgent : .secondary, icon: "flame.fill")
+            SummaryMetricPill(title: "Скоро", count: attentionCount, tint: attentionCount > 0 ? OmniCalmPalette.soon : .secondary, icon: "clock.fill")
+            SummaryMetricPill(title: "Спокойно", count: calmCount, tint: OmniCalmPalette.calm, icon: "checkmark.seal.fill")
         }
     }
 
@@ -92,9 +143,9 @@ struct DashboardView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
+                guard !isGeneratingPlan else { return }
+                isGeneratingPlan = true
                 Task {
-                    guard !isGeneratingPlan else { return }
-                    isGeneratingPlan = true
                     defer { isGeneratingPlan = false }
                     await store.runAction { try await store.bridge.generateAiPlan(force: true) }
                 }
@@ -220,7 +271,7 @@ struct DashboardView: View {
 
     private var subjectsStatusSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Предметы")
+            Text("Курсы")
                 .font(.headline)
                 .padding(.horizontal, 4)
 
@@ -238,7 +289,9 @@ struct DashboardView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer()
-                            TemperatureBadge(temperature: status.temperature)
+                            if status.temperature != .calm {
+                                TemperatureBadge(temperature: status.temperature)
+                            }
                         }
 
                         if !status.statusNote.isEmpty {
@@ -266,11 +319,6 @@ struct DashboardView: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                            }
-                            if status.activeFactsCount > 0 {
-                                Label("Вбросов: \(status.activeFactsCount)", systemImage: "bolt.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")

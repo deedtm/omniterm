@@ -110,4 +110,5 @@ data class WorkspaceBackup(
     val metrics: List<SubjectMetric> = emptyList(),
     val metricHistory: List<MetricHistoryPoint> = emptyList(),
     val studyInfoNotes: List<StudyInfoNote> = emptyList(),
+    val subjectMemories: List<SubjectMemoryEntry> = emptyList(),
 )

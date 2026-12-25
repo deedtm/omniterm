@@ -18,20 +18,30 @@ enum class CheatabilityLevel(val labelRu: String, val loadMultiplier: Float) {
 }
 
 /**
- * Simple 3-level human urgency status shown on Dashboard and Subject screens.
+ * High-level course lifecycle state separated from daily urgency temperature.
+ */
+@Serializable
+enum class CourseLifecycleStatus(val labelRu: String) {
+    ACTIVE("Идёт"),
+    RELAXED("Спокойный режим"),
+    COMPLETED("Сдан"),
+}
+
+/**
+ * Simple 3-level calm urgency status shown on Dashboard and Subject screens.
  */
 @Serializable
 enum class CourseTemperature(val labelRu: String, val severityRank: Int) {
-    BURNING("Горит", 0),
-    ATTENTION("Внимание", 1),
+    BURNING("Срочно", 0),
+    ATTENTION("Скоро", 1),
     CALM("Спокойно", 2);
 
     companion object {
         fun parseOrNull(raw: String?): CourseTemperature? {
             val norm = raw.orEmpty().trim().uppercase()
             return when {
-                norm.contains("BURN") || norm.contains("CRIT") || norm.contains("ГОР") -> BURNING
-                norm.contains("ATTEN") || norm.contains("WARN") || norm.contains("ВНИМ") || norm.contains("BEHIND") -> ATTENTION
+                norm.contains("BURN") || norm.contains("CRIT") || norm.contains("ГОР") || norm.contains("СРОЧ") -> BURNING
+                norm.contains("ATTEN") || norm.contains("WARN") || norm.contains("ВНИМ") || norm.contains("СКОР") || norm.contains("BEHIND") -> ATTENTION
                 norm.contains("CALM") || norm.contains("OK") || norm.contains("СПОК") || norm.contains("AHEAD") || norm.contains("TRACK") -> CALM
                 else -> null
             }
@@ -77,6 +87,8 @@ data class AcademicRules(
     val manualTemperature: CourseTemperature? = null,
     val activeFacts: List<SubjectFact> = emptyList(),
     val iconKey: String? = null,
+    val lifecycleStatus: CourseLifecycleStatus = CourseLifecycleStatus.ACTIVE,
+    val finalResultLabel: String = "",
 )
 
 @Serializable
@@ -91,6 +103,8 @@ data class Subject(
     val rules: AcademicRules = AcademicRules(),
     val archived: Boolean = false,
 ) {
+    val isCompleted: Boolean
+        get() = archived || rules.lifecycleStatus == CourseLifecycleStatus.COMPLETED
     val effectiveAssessmentFormat: AssessmentFormat
         get() = when {
             rules.blueprint?.assessmentFormat == AssessmentFormat.PASS_FAIL -> AssessmentFormat.PASS_FAIL

@@ -15,12 +15,14 @@ import io.github.deedtm.omniterm.data.platform.IosKeychainCipher
 import io.github.deedtm.omniterm.data.platform.IosPdfDocumentReader
 import io.github.deedtm.omniterm.data.platform.IosPlatformEnvironment
 import io.github.deedtm.omniterm.data.platform.UnavailableLocalLlmProvider
+import io.github.deedtm.omniterm.data.repository.AnalyticsRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.BackupRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.LlmSettingsRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.PlanRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.ProfileRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.StudyInfoRepositoryImpl
+import io.github.deedtm.omniterm.data.repository.SubjectMemoryRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.SubjectRepositoryImpl
 import io.github.deedtm.omniterm.data.telegram.TelegramTdLibRepository
 import io.github.deedtm.omniterm.data.update.GitHubUpdateChecker
@@ -30,19 +32,25 @@ import io.github.deedtm.omniterm.domain.model.AcademicRules
 import io.github.deedtm.omniterm.domain.model.AiJobState
 import io.github.deedtm.omniterm.domain.model.AppUpdateInfo
 import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
+import io.github.deedtm.omniterm.domain.model.ChangeEvent
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.DiagnosticLogEntry
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
 import io.github.deedtm.omniterm.domain.model.InboxAttachment
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
 import io.github.deedtm.omniterm.domain.model.InboxProposal
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
 import io.github.deedtm.omniterm.domain.model.StudyInfoNote
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 import io.github.deedtm.omniterm.domain.model.TaskKind
 import io.github.deedtm.omniterm.domain.model.TaskStatus
@@ -50,18 +58,25 @@ import io.github.deedtm.omniterm.domain.model.TelegramAuthStep
 import io.github.deedtm.omniterm.domain.model.TelegramConfig
 import io.github.deedtm.omniterm.domain.model.TelegramFolderItem
 import io.github.deedtm.omniterm.domain.model.TelegramStatus
+import io.github.deedtm.omniterm.domain.model.WeekOverloadSummary
 import io.github.deedtm.omniterm.domain.usecase.ApplyInboxProposalsUseCase
 import io.github.deedtm.omniterm.domain.usecase.AttachLocalDocumentUseCase
+import io.github.deedtm.omniterm.domain.usecase.BuildWidgetSnapshotUseCase
 import io.github.deedtm.omniterm.domain.usecase.CompileSubjectBlueprintUseCase
 import io.github.deedtm.omniterm.domain.usecase.DashboardState
 import io.github.deedtm.omniterm.domain.usecase.ExportBackupUseCase
 import io.github.deedtm.omniterm.domain.usecase.ExportCalculationsReportUseCase
+import io.github.deedtm.omniterm.domain.usecase.ExportCalendarIcsUseCase
 import io.github.deedtm.omniterm.domain.usecase.GenerateAiStudyPlanUseCase
 import io.github.deedtm.omniterm.domain.usecase.ImportBackupUseCase
 import io.github.deedtm.omniterm.domain.usecase.ImportSubjectsFromScheduleUseCase
+import io.github.deedtm.omniterm.domain.usecase.ObserveCalendarScheduleUseCase
+import io.github.deedtm.omniterm.domain.usecase.ObserveChangeFeedUseCase
 import io.github.deedtm.omniterm.domain.usecase.ObserveDashboardUseCase
 import io.github.deedtm.omniterm.domain.usecase.ParseInboxWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.SyncAllSourcesUseCase
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -140,8 +155,15 @@ class IosAppBridge {
         checklistDao = database.checklistDao(),
         metricDao = database.subjectMetricDao(),
         metricHistoryDao = database.metricHistoryDao(),
+        subjectMemoryDao = database.subjectMemoryDao(),
     )
     private val studyInfoRepository = StudyInfoRepositoryImpl(database.studyInfoNoteDao())
+    private val subjectMemoryRepository = SubjectMemoryRepositoryImpl(database.subjectMemoryDao())
+    private val analyticsRepository = AnalyticsRepositoryImpl(
+        changeEventDao = database.changeEventDao(),
+        gradeHistoryDao = database.gradeHistoryDao(),
+        groupRosterDao = database.groupRosterDao(),
+    )
     private val sourceRepository = SourceRepositoryImpl(
         platform = platform,
         dispatchers = dispatchers,
@@ -155,6 +177,10 @@ class IosAppBridge {
         metricHistoryDao = database.metricHistoryDao(),
         tokenUsageDao = database.tokenUsageDao(),
         studyInfoNoteDao = database.studyInfoNoteDao(),
+        subjectMemoryDao = database.subjectMemoryDao(),
+        changeEventDao = database.changeEventDao(),
+        gradeHistoryDao = database.gradeHistoryDao(),
+        groupRosterDao = database.groupRosterDao(),
         preferencesStore = preferencesStore,
         pdfDocumentParser = pdfReader,
         textAndDocxParser = textAndDocxParser,
@@ -193,6 +219,7 @@ class IosAppBridge {
         metricDao = database.subjectMetricDao(),
         metricHistoryDao = database.metricHistoryDao(),
         studyInfoNoteDao = database.studyInfoNoteDao(),
+        subjectMemoryDao = database.subjectMemoryDao(),
     )
     private val updateChecker = GitHubUpdateChecker(
         platform = platform,
@@ -211,8 +238,18 @@ class IosAppBridge {
         llmSettingsRepository = llmSettingsRepository,
         priorityEngine = priorityEngine,
         promptBudgetBuilder = promptBudgetBuilder,
+        subjectMemoryRepository = subjectMemoryRepository,
     )
-    private val syncAllSourcesUseCase = SyncAllSourcesUseCase(sourceRepository)
+    private val syncAllSourcesUseCase = SyncAllSourcesUseCase(sourceRepository, llmSettingsRepository)
+    private val observeCalendarScheduleUseCase = ObserveCalendarScheduleUseCase(subjectRepository)
+    private val exportCalendarIcsUseCase = ExportCalendarIcsUseCase(subjectRepository)
+    private val observeChangeFeedUseCase = ObserveChangeFeedUseCase(analyticsRepository)
+    private val buildWidgetSnapshotUseCase = BuildWidgetSnapshotUseCase(
+        observeDashboard = observeDashboardUseCase,
+        observeCalendarSchedule = observeCalendarScheduleUseCase,
+        analyticsRepository = analyticsRepository,
+    )
+    private val widgetJson = Json { encodeDefaults = true }
     private val generateAiPlanUseCase = GenerateAiStudyPlanUseCase(
         observeDashboard = observeDashboardUseCase,
         llmSettingsRepository = llmSettingsRepository,
@@ -257,6 +294,13 @@ class IosAppBridge {
     fun observeTelegramStatus(): StateFlow<TelegramStatus> = telegramRepository.status
     fun observeTelegramConfig(): Flow<TelegramConfig> = telegramRepository.observeConfig()
     fun observeStudyInfoNotes(): Flow<List<StudyInfoNote>> = studyInfoRepository.observeAll()
+    fun observeSubjectMemories(subjectId: String): Flow<List<SubjectMemoryEntry>> = subjectMemoryRepository.observeBySubject(subjectId)
+    fun observeGeneralMemories(): Flow<List<SubjectMemoryEntry>> = subjectMemoryRepository.observeGeneral()
+    fun observeChangeEvents(): Flow<List<ChangeEvent>> = observeChangeFeedUseCase.observeEvents(80)
+    fun observeUnreadChangesCount(): Flow<Int> = observeChangeFeedUseCase.observeUnreadCount()
+    fun observeGradeHistory(subjectId: String): Flow<List<GradeHistoryPoint>> = analyticsRepository.observeGradeHistory(subjectId)
+    fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>> = analyticsRepository.observeGroupRosters(subjectId)
+    fun observeCalendarSchedule(): Flow<List<WeekOverloadSummary>> = observeCalendarScheduleUseCase()
     fun observeDiagnosticLogs(): Flow<List<DiagnosticLogEntry>> = logger.observeLogs()
 
     fun emptyDashboardState(): DashboardState = DashboardState()
@@ -630,6 +674,58 @@ class IosAppBridge {
     suspend fun deleteStudyInfoNote(noteId: String): IosActionResult = runAction("Заметка удалена") {
         studyInfoRepository.delete(noteId)
     }
+
+    suspend fun resolveMemory(memoryId: String): IosActionResult = runAction("Заметка закрыта") {
+        subjectMemoryRepository.updateStatus(memoryId, MemoryStatus.RESOLVED)
+    }
+
+    suspend fun deleteMemory(memoryId: String): IosActionResult = runAction("Заметка удалена") {
+        subjectMemoryRepository.delete(memoryId)
+    }
+
+    suspend fun toggleMemoryPinned(memoryId: String, pinned: Boolean): IosActionResult = runAction("Обновлено") {
+        subjectMemoryRepository.togglePinned(memoryId, pinned)
+    }
+
+    suspend fun markAllChangesRead(): IosActionResult = runAction("Прочитано") {
+        observeChangeFeedUseCase.markAllRead()
+    }
+
+    suspend fun clearChangeEvents(): IosActionResult = runAction("Лента очищена") {
+        observeChangeFeedUseCase.clear()
+    }
+
+    suspend fun setCourseLifecycleStatus(
+        subjectId: String,
+        status: CourseLifecycleStatus,
+        finalResultLabel: String = "",
+    ): IosActionResult = runAction(
+        when (status) {
+            CourseLifecycleStatus.COMPLETED -> "Курс завершён"
+            CourseLifecycleStatus.RELAXED -> "Спокойный режим"
+            CourseLifecycleStatus.ACTIVE -> "Курс снова активен"
+        },
+    ) {
+        val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        val updated = existing.copy(
+            rules = existing.rules.copy(
+                lifecycleStatus = status,
+                finalResultLabel = finalResultLabel.ifBlank { existing.rules.finalResultLabel },
+                manualTemperature = if (status == CourseLifecycleStatus.COMPLETED) null else existing.rules.manualTemperature,
+            ),
+        )
+        subjectRepository.upsertSubject(updated)
+    }
+
+    suspend fun exportCalendarIcs(): IosActionResult =
+        when (val res = exportCalendarIcsUseCase()) {
+            is AppResult.Success -> IosActionResult(true, "Календарь экспортирован", payload = res.value)
+            is AppResult.Failure -> IosActionResult(false, res.error.message)
+        }
+
+    suspend fun buildWidgetSnapshotJson(): String = runCatching {
+        widgetJson.encodeToString(buildWidgetSnapshotUseCase())
+    }.getOrDefault("")
 
     suspend fun exportBackupJson(): IosActionResult =
         when (val res = exportBackupUseCase.exportJson()) {

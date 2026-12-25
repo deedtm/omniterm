@@ -29,3 +29,8 @@
 -keep class com.tom_roush.pdfbox.** { *; }
 -dontwarn com.tom_roush.pdfbox.**
 -dontwarn org.bouncycastle.**
+
+# Jetpack Glance Widgets
+-keep class androidx.glance.** { *; }
+-dontwarn androidx.glance.**
+-keep class io.github.deedtm.omniterm.widget.** { *; }

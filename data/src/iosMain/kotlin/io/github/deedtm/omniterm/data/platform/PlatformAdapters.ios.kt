@@ -448,7 +448,7 @@ class IosPlatformEnvironment : PlatformEnvironment {
     override val currentAppVersion: String
         get() = (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
             ?.takeIf { it.isNotBlank() }
-            ?: "0.6.1-beta"
+            ?: "0.7.0"
 
     override val platformPackageExtension: String = ".ipa"
 
@@ -503,9 +503,11 @@ class IosPlatformEnvironment : PlatformEnvironment {
     override fun readBytesFromUri(uriString: String): ByteArray? {
         val url = resolveAllowedSandboxFileUrl(uriString) ?: return null
         val path = url.path ?: return null
-        val attrs = fileManager.attributesOfItemAtPath(path, error = null)
-        val fileSize = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
-        if (fileSize > MAX_LOCAL_FILE_BYTES) return null
+        val attrs = fileManager.attributesOfItemAtPath(path, error = null) ?: return null
+        val fileType = attrs[NSFileType] as? String ?: return null
+        if (fileType != NSFileTypeRegular) return null
+        val fileSize = (attrs[NSFileSize] as? NSNumber)?.longLongValue ?: return null
+        if (fileSize <= 0L || fileSize > MAX_LOCAL_FILE_BYTES) return null
 
         val accessed = url.startAccessingSecurityScopedResource()
         return try {
@@ -532,17 +534,18 @@ class IosPlatformEnvironment : PlatformEnvironment {
         if (trimmed.isEmpty()) return null
         val rawUrl = when {
             trimmed.startsWith("file://", ignoreCase = true) ->
-                NSURL.URLWithString(trimmed) ?: NSURL.fileURLWithPath(trimmed.removePrefix("file://"))
+                NSURL.URLWithString(trimmed) ?: NSURL.fileURLWithPath(trimmed.drop("file://".length))
             trimmed.startsWith("/") -> NSURL.fileURLWithPath(trimmed)
             else -> return null
         }
-        val resolvedUrl = rawUrl.URLByResolvingSymlinksInPath ?: rawUrl.URLByStandardizingPath ?: return null
+        val resolvedUrl = rawUrl.URLByResolvingSymlinksInPath ?: return null
         val path = resolvedUrl.path ?: return null
         val allowedRoots = listOf(
             canonicalDirPrefix("${documentsPath()}/Imports"),
-            canonicalDirPrefix(cachesPath()),
             canonicalDirPrefix(NSTemporaryDirectory()),
         )
+        val tdlibPrefix = canonicalDirPrefix("${cachesPath()}/tdlib_files")
+        if (path.startsWith(tdlibPrefix)) return null
         return if (allowedRoots.any { path.startsWith(it) }) resolvedUrl else null
     }
 
@@ -666,7 +669,12 @@ object IosDataFactories {
         return Room.databaseBuilder<AppDatabase>(name = dbPath)
             .setDriver(BundledSQLiteDriver())
             .setQueryCoroutineContext(dispatchers.io)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+            )
             .build()
     }
 

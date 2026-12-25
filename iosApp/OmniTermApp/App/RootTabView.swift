@@ -5,7 +5,13 @@ struct RootTabView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
-    @State private var selectedTab: Int = 0
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var showFloatingInboxButton: Bool {
+        store.hasLoadedProfile &&
+            store.dashboard.profile.onboardingCompleted &&
+            store.selectedTab != 3
+    }
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -18,22 +24,22 @@ struct RootTabView: View {
             } else if !store.dashboard.profile.onboardingCompleted {
                 OnboardingView()
             } else {
-                TabView(selection: $selectedTab) {
-                    DashboardView(selectedTab: $selectedTab)
+                TabView(selection: $bindableStore.selectedTab) {
+                    DashboardView(selectedTab: $bindableStore.selectedTab)
                         .tabItem {
                             Label("Сегодня", systemImage: "house.fill")
                         }
                         .tag(0)
 
-                    SubjectsView()
+                    WeekCalendarView()
                         .tabItem {
-                            Label("Предметы", systemImage: "books.vertical.fill")
+                            Label("Неделя", systemImage: "calendar")
                         }
                         .tag(1)
 
-                    InboxView()
+                    SubjectsView()
                         .tabItem {
-                            Label("Вброс", systemImage: "sparkles")
+                            Label("Курсы", systemImage: "books.vertical.fill")
                         }
                         .tag(2)
 
@@ -45,12 +51,32 @@ struct RootTabView: View {
                 }
             }
 
+            if showFloatingInboxButton {
+                HStack {
+                    Spacer()
+                    Button {
+                        store.showInboxSheet = true
+                    } label: {
+                        Label("Вброс", systemImage: "sparkles")
+                            .font(.subheadline.weight(.bold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .omniGlassCapsule(interactive: true)
+                            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Открыть Вброс")
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, 64)
+            }
+
             VStack(spacing: 8) {
                 AiJobStatusBanner()
                 if let toast = store.toastMessage {
                     HStack(spacing: 8) {
                         Image(systemName: store.toastIsError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(store.toastIsError ? .red : .green)
+                            .foregroundStyle(store.toastIsError ? OmniCalmPalette.urgent : OmniCalmPalette.calm)
                         Text(toast)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(2)
@@ -64,8 +90,27 @@ struct RootTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 64)
+            .padding(.bottom, showFloatingInboxButton ? 118 : 64)
             .animation(.spring(duration: 0.3), value: store.toastMessage)
+        }
+        .sheet(isPresented: $bindableStore.showInboxSheet) {
+            NavigationStack {
+                InboxView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Закрыть") { store.showInboxSheet = false }
+                        }
+                    }
+            }
+        }
+        .onOpenURL { url in
+            store.handleDeepLink(url: url)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                store.consumePendingSharedInbox()
+                Task { await store.refreshWidgetSnapshot() }
+            }
         }
         .alert(
             "Доступно обновление",
@@ -123,7 +168,7 @@ struct AiJobStatusBanner: View {
         case .completed(let done):
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(OmniCalmPalette.calm)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(done.label)
                         .font(.subheadline.weight(.semibold))
@@ -149,7 +194,7 @@ struct AiJobStatusBanner: View {
         case .failed(let fail):
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(OmniCalmPalette.urgent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(fail.label)
                         .font(.subheadline.weight(.semibold))

@@ -40,18 +40,32 @@ class SourceSyncWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val report = syncAllSources(subjectId = null, allowLlmNormalization = false)
         val llmCfg = preferencesStore.observeLlmConfig().first()
+        val report = if (llmCfg.autoBackgroundSheetSync) {
+            syncAllSources(
+                subjectId = null,
+                allowLlmNormalization = false,
+                allowAiSheetEvaluation = false,
+            )
+        } else {
+            null
+        }
 
         if (llmCfg.notificationsEnabled && notificationHelper.canPost()) {
             val notifiedKeys = preferencesStore.getNotifiedKeys()
             val newlyNotified = mutableListOf<String>()
             val todayEpochDay = LocalDate.now().toEpochDay()
 
-            if (llmCfg.telegramDigestNotificationsEnabled) {
+            if (llmCfg.autoBackgroundSheetSync && llmCfg.telegramDigestNotificationsEnabled && !llmCfg.activeProvider.isLocal) {
                 val tgCfg = preferencesStore.observeTelegramConfig().first()
                 if (tgCfg.apiId > 0 && (tgCfg.selectedFolderId != null || tgCfg.selectedFolderTitle.isNotBlank())) {
-                    val tgRes = runCatching { telegramRepository.syncSelectedFolder(resetWatermarks = false) }.getOrNull()
+                    val tgRes = try {
+                        telegramRepository.syncSelectedFolder(resetWatermarks = false)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (tgRes is AppResult.Success && tgRes.value.autoAppliedCount > 0) {
                         val r = tgRes.value
                         val summary = r.parseResult?.summary?.takeIf { it.isNotBlank() }
@@ -66,10 +80,13 @@ class SourceSyncWorker(
             }
 
             if (llmCfg.deadlineRemindersEnabled) {
-                val subjectsById = subjectDao.getActiveSubjects().map { it.toDomain() }.associateBy { it.id }
+                val subjectsById = subjectDao.getActiveSubjects()
+                    .map { it.toDomain() }
+                    .filter { !it.isCompleted }
+                    .associateBy { it.id }
                 val activeTasks = checklistDao.observeAll().first()
                     .map { it.toDomain() }
-                    .filter { it.status != TaskStatus.DONE && it.dueEpochDay != null }
+                    .filter { it.status != TaskStatus.DONE && it.dueEpochDay != null && it.subjectId in subjectsById }
 
                 val upcoming = activeTasks.firstOrNull { item ->
                     val diff = (item.dueEpochDay ?: return@firstOrNull false) - todayEpochDay
@@ -142,7 +159,7 @@ class SourceSyncWorker(
             }
         }
 
-        return if (report.total > 0 && report.succeeded == 0) {
+        return if (report != null && report.total > 0 && report.succeeded == 0) {
             Result.retry()
         } else {
             Result.success()

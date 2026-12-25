@@ -10,10 +10,14 @@ import io.github.deedtm.omniterm.data.ai.JsonExtractor
 import io.github.deedtm.omniterm.data.ai.LlmRouter
 import io.github.deedtm.omniterm.data.diagnostics.DiagnosticLogger
 import io.github.deedtm.omniterm.data.local.db.AiStudyPlanDao
+import io.github.deedtm.omniterm.data.local.db.ChangeEventDao
 import io.github.deedtm.omniterm.data.local.db.ChecklistDao
 import io.github.deedtm.omniterm.data.local.db.DataSourceDao
+import io.github.deedtm.omniterm.data.local.db.GradeHistoryDao
+import io.github.deedtm.omniterm.data.local.db.GroupRosterDao
 import io.github.deedtm.omniterm.data.local.db.MetricHistoryDao
 import io.github.deedtm.omniterm.data.local.db.SubjectDao
+import io.github.deedtm.omniterm.data.local.db.SubjectMemoryDao
 import io.github.deedtm.omniterm.data.local.db.SubjectMetricDao
 import io.github.deedtm.omniterm.data.local.db.TokenUsageDao
 import io.github.deedtm.omniterm.data.local.db.dataJson
@@ -23,16 +27,23 @@ import io.github.deedtm.omniterm.data.local.security.PreferencesStore
 import io.github.deedtm.omniterm.domain.model.AiCoreDownloadProgress
 import io.github.deedtm.omniterm.domain.model.AiJobKind
 import io.github.deedtm.omniterm.domain.model.AiStudyPlan
+import io.github.deedtm.omniterm.domain.model.ChangeEvent
 import io.github.deedtm.omniterm.domain.model.DiagnosticLogEntry
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
 import io.github.deedtm.omniterm.domain.model.LlmAvailability
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.ProviderBalanceState
 import io.github.deedtm.omniterm.domain.model.ProviderType
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.TokenUsageRecord
 import io.github.deedtm.omniterm.domain.model.WorkspaceBackup
+import io.github.deedtm.omniterm.domain.repository.AnalyticsRepository
 import io.github.deedtm.omniterm.domain.repository.BackupRepository
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.PlanRepository
+import io.github.deedtm.omniterm.domain.repository.SubjectMemoryRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -69,6 +80,8 @@ class PlanRepositoryImpl(
         dossierHash: String,
         provider: ProviderType,
         modelId: String,
+        fallbackWeakSpots: List<String>,
+        fallbackStrongSpots: List<String>,
     ): AppResult<AiStudyPlan> {
         val label = if (provider.isLocal) "План учёбы (локальный ИИ)" else "План учёбы ($modelId)"
         val estMs = if (provider == ProviderType.AICORE_LOCAL) 45_000L else 14_000L
@@ -82,7 +95,7 @@ class PlanRepositoryImpl(
         ) {
             val config = preferencesStore.observeLlmConfig().first()
             val client = llmRouter.providerFor(provider, config)
-            val maxTokens = if (provider == ProviderType.AICORE_LOCAL) 900 else 8192
+            val maxTokens = if (provider == ProviderType.AICORE_LOCAL) 520 else 8192
             val raw = when (val res = client.completeJson(systemPrompt, userPrompt, modelId, maxOutputTokens = maxTokens)) {
                 is AppResult.Failure -> return@runExclusive res
                 is AppResult.Success -> res.value
@@ -131,9 +144,13 @@ class PlanRepositoryImpl(
                 completionTokens = raw.completionTokens,
                 estimatedCostUsd = cost,
             )
-            savePlan(plan, usage)
+            val mergedPlan = plan.copy(
+                weakSpots = plan.weakSpots.ifEmpty { fallbackWeakSpots },
+                strongSpots = plan.strongSpots.ifEmpty { fallbackStrongSpots },
+            )
+            savePlan(mergedPlan, usage)
             logger.info("PlanRepo", "План сохранён ($usedModel): вх=${raw.promptTokens}, вых=${raw.completionTokens}")
-            AppResult.Success(plan)
+            AppResult.Success(mergedPlan)
         }
     }
 }
@@ -216,6 +233,7 @@ class BackupRepositoryImpl(
     private val metricDao: SubjectMetricDao,
     private val metricHistoryDao: MetricHistoryDao,
     private val studyInfoNoteDao: io.github.deedtm.omniterm.data.local.db.StudyInfoNoteDao,
+    private val subjectMemoryDao: SubjectMemoryDao,
 ) : BackupRepository {
 
     override suspend fun exportWorkspaceJson(): AppResult<String> = runCatching {
@@ -228,6 +246,7 @@ class BackupRepositoryImpl(
             metrics = metricDao.observeAll().first().map { it.toDomain() },
             metricHistory = metricHistoryDao.observeAll().first().map { it.toDomain() },
             studyInfoNotes = studyInfoNoteDao.getAllOnce().map { it.toDomain() },
+            subjectMemories = subjectMemoryDao.getAllOnce().map { it.toDomain() },
         )
         dataJson.encodeToString(backup)
     }.fold(
@@ -302,10 +321,94 @@ class BackupRepositoryImpl(
         }
         if (backup.studyInfoNotes.isNotEmpty()) {
             studyInfoNoteDao.upsertAll(backup.studyInfoNotes.map { it.toEntity() })
+            // Ensure legacy backups remain visible in v5 subject_memory
+            if (backup.subjectMemories.isEmpty()) {
+                val migrated = backup.studyInfoNotes.map { note ->
+                    val cat = when (note.category) {
+                        io.github.deedtm.omniterm.domain.model.StudyInfoCategory.LINK,
+                        io.github.deedtm.omniterm.domain.model.StudyInfoCategory.MATERIAL,
+                        -> io.github.deedtm.omniterm.domain.model.MemoryCategory.REFERENCE
+                        else -> io.github.deedtm.omniterm.domain.model.MemoryCategory.LIVE_STATUS
+                    }
+                    SubjectMemoryEntry(
+                        id = "note_${note.id}",
+                        subjectId = note.subjectId,
+                        category = cat,
+                        topicKey = io.github.deedtm.omniterm.domain.engine.MemoryConsolidator.normalizeTopicKey(note.title, cat),
+                        title = note.title,
+                        detail = note.content,
+                        sourceLabel = note.sourceLabel.ifBlank { "Бэкап" },
+                        observedAtEpochMs = note.createdAtEpochMs,
+                        pinned = note.pinned,
+                    ).toEntity()
+                }
+                subjectMemoryDao.upsertAll(migrated)
+            }
+        }
+        if (backup.subjectMemories.isNotEmpty()) {
+            subjectMemoryDao.upsertAll(backup.subjectMemories.map { it.toEntity() })
         }
         backup.subjects.size
     }.fold(
         onSuccess = { AppResult.Success(it) },
         onFailure = { AppResult.Failure(AppError.Parse(it.message ?: "Некорректный JSON-файл резервной копии")) },
     )
+}
+
+class SubjectMemoryRepositoryImpl(
+    private val memoryDao: SubjectMemoryDao,
+) : SubjectMemoryRepository {
+    override fun observeAll(): Flow<List<SubjectMemoryEntry>> =
+        memoryDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override fun observeBySubject(subjectId: String): Flow<List<SubjectMemoryEntry>> =
+        memoryDao.observeBySubject(subjectId).map { list -> list.map { it.toDomain() } }
+
+    override fun observeGeneral(): Flow<List<SubjectMemoryEntry>> =
+        memoryDao.observeGeneral().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun upsert(entry: SubjectMemoryEntry) {
+        memoryDao.upsert(entry.toEntity())
+    }
+
+    override suspend fun updateStatus(memoryId: String, status: MemoryStatus, supersededById: String?) {
+        memoryDao.updateStatus(memoryId, status.name, supersededById)
+    }
+
+    override suspend fun togglePinned(memoryId: String, pinned: Boolean) {
+        memoryDao.updatePinned(memoryId, pinned)
+    }
+
+    override suspend fun delete(memoryId: String) {
+        memoryDao.deleteById(memoryId)
+    }
+}
+
+class AnalyticsRepositoryImpl(
+    private val changeEventDao: ChangeEventDao,
+    private val gradeHistoryDao: GradeHistoryDao,
+    private val groupRosterDao: GroupRosterDao,
+) : AnalyticsRepository {
+    override fun observeChangeEvents(limit: Int): Flow<List<ChangeEvent>> =
+        changeEventDao.observeLatest(limit).map { list -> list.map { it.toDomain() } }
+
+    override fun observeUnreadChangesCount(): Flow<Int> =
+        changeEventDao.observeUnreadCount()
+
+    override suspend fun markAllChangesRead() {
+        changeEventDao.markAllRead()
+    }
+
+    override suspend fun clearChangeEvents() {
+        changeEventDao.clearAll()
+    }
+
+    override fun observeGradeHistory(subjectId: String): Flow<List<GradeHistoryPoint>> =
+        gradeHistoryDao.observeBySubject(subjectId).map { list -> list.map { it.toDomain() } }
+
+    override fun observeAllGradeHistory(): Flow<List<GradeHistoryPoint>> =
+        gradeHistoryDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>> =
+        groupRosterDao.observeBySubject(subjectId).map { list -> list.mapNotNull { it.toDomain() } }
 }

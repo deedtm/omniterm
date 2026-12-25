@@ -18,10 +18,13 @@ import io.github.deedtm.omniterm.data.diagnostics.DiagnosticLogger
 import io.github.deedtm.omniterm.domain.model.AiCoreDownloadProgress
 import io.github.deedtm.omniterm.domain.model.LlmAvailability
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -30,7 +33,12 @@ import kotlinx.coroutines.withContext
 class AiCoreLlmProvider(
     private val dispatchers: DispatcherProvider,
     private val logger: DiagnosticLogger,
+    private val isAppInForeground: () -> Boolean = { true },
 ) : LocalLlmProvider {
+
+    private val inferenceMutex = Mutex()
+    @Volatile
+    private var busyCooldownUntilMs: Long = 0L
 
     @Volatile
     private var cachedClient: GenerativeModel? = null
@@ -103,39 +111,56 @@ class AiCoreLlmProvider(
     }.flowOn(dispatchers.io)
 
     override suspend fun runPingTest(): AppResult<String> = withContext(dispatchers.io) {
-        val startMs = System.currentTimeMillis()
-        try {
-            val client = getClient()
-            val status = client.checkStatus()
-            if (status != FeatureStatus.AVAILABLE) {
-                val msg = when (status) {
-                    FeatureStatus.DOWNLOADABLE -> "Модель не скачана (DOWNLOADABLE) — нажмите «Скачать»"
-                    FeatureStatus.DOWNLOADING -> "Модель ещё скачивается (DOWNLOADING)"
-                    FeatureStatus.UNAVAILABLE -> "AICore недоступен (UNAVAILABLE)"
-                    else -> "AICore не готов (статус=$status)"
-                }
-                logger.warn("AICore", "Пинг-тест отклонён: $msg")
-                return@withContext AppResult.Failure(AppError.AiCoreUnavailable(msg))
+        inferenceMutex.withLock {
+            if (!isAppInForeground()) {
+                val msg = "Локальный AICore работает только пока приложение открыто на экране."
+                logger.warn("AICore", "Пропуск пинг-теста в фоне (foreground=false)")
+                return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
             }
+            val nowCheck = System.currentTimeMillis()
+            if (nowCheck < busyCooldownUntilMs) {
+                val leftSec = ((busyCooldownUntilMs - nowCheck) / 1000L).coerceAtLeast(1L)
+                val msg = "AICore недавно был занят — пауза ещё ${leftSec} сек."
+                logger.warn("AICore", msg)
+                return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
+            }
+            val startMs = System.currentTimeMillis()
+            try {
+                val client = getClient()
+                val status = client.checkStatus()
+                if (status != FeatureStatus.AVAILABLE) {
+                    val msg = when (status) {
+                        FeatureStatus.DOWNLOADABLE -> "Модель не скачана (DOWNLOADABLE) — нажмите «Скачать»"
+                        FeatureStatus.DOWNLOADING -> "Модель ещё скачивается (DOWNLOADING)"
+                        FeatureStatus.UNAVAILABLE -> "AICore недоступен (UNAVAILABLE)"
+                        else -> "AICore не готов (статус=$status)"
+                    }
+                    logger.warn("AICore", "Пинг-тест отклонён: $msg")
+                    return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
+                }
 
-            val baseModel = runCatching { client.getBaseModelName() }.getOrDefault("gemini-nano")
-            val tokenLimit = runCatching { client.getTokenLimit() }.getOrElse { 1024 }
-            val pingReq = GenerateContentRequest.Builder(TextPart("Ответь одним словом: OK")).apply {
-                temperature = 0.0f
-                maxOutputTokens = 32
-            }.build()
+                val baseModel = runCatching { client.getBaseModelName() }.getOrDefault("gemini-nano")
+                val tokenLimit = runCatching { client.getTokenLimit() }.getOrElse { 1024 }
+                val pingReq = GenerateContentRequest.Builder(TextPart("Ответь одним словом: OK")).apply {
+                    temperature = 0.0f
+                    maxOutputTokens = 32
+                }.build()
 
-            val response = client.generateContent(pingReq)
-            val reply = response.candidates.firstOrNull()?.text?.trim().orEmpty()
-            val elapsed = System.currentTimeMillis() - startMs
-            val summary = "AICore готов • $baseModel • лимит $tokenLimit ток. • ответ «${reply.take(32)}» (${elapsed} мс)"
-            logger.info("AICore", "Пинг-тест успешен: $summary")
-            AppResult.Success(summary)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            val msg = mapDiagnostics(t)
-            logger.error("AICore", "Ошибка пинг-теста: $msg", formatExceptionDetails(t))
-            AppResult.Failure(AppError.AiCoreUnavailable(msg))
+                val response = client.generateContent(pingReq)
+                val reply = response.candidates.firstOrNull()?.text?.trim().orEmpty()
+                val elapsed = System.currentTimeMillis() - startMs
+                val summary = "AICore готов • $baseModel • лимит $tokenLimit ток. • ответ «${reply.take(32)}» (${elapsed} мс)"
+                logger.info("AICore", "Пинг-тест успешен: $summary")
+                AppResult.Success(summary)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is GenAiException && t.errorCode == GenAiException.ErrorCode.BUSY) {
+                    busyCooldownUntilMs = System.currentTimeMillis() + BUSY_COOLDOWN_MS
+                }
+                val msg = mapDiagnostics(t)
+                logger.error("AICore", "Ошибка пинг-теста: $msg", formatExceptionDetails(t))
+                AppResult.Failure(AppError.AiCoreUnavailable(msg))
+            }
         }
     }
 
@@ -165,69 +190,122 @@ class AiCoreLlmProvider(
         val decodedImages: List<ByteArray> = imagesBase64Jpeg.take(2).mapNotNull { b64 ->
             runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
         }
-        val startMs = System.currentTimeMillis()
-        try {
-            val client = getClient()
-            val status = client.checkStatus()
-            if (status != FeatureStatus.AVAILABLE) {
-                val msg = when (status) {
-                    FeatureStatus.DOWNLOADABLE -> "Модель AICore ещё не скачана (Настройки → Скачать)"
-                    FeatureStatus.DOWNLOADING -> "Модель AICore ещё скачивается"
-                    else -> "AICore недоступен (статус=$status)"
+        inferenceMutex.withLock {
+            if (!isAppInForeground()) {
+                val msg = "Локальный AICore работает только пока приложение открыто на экране."
+                logger.warn("AICore", "Пропуск запроса в фоне (foreground=false)")
+                return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
+            }
+            val nowCheck = System.currentTimeMillis()
+            if (nowCheck < busyCooldownUntilMs) {
+                val leftSec = ((busyCooldownUntilMs - nowCheck) / 1000L).coerceAtLeast(1L)
+                val msg = "AICore недавно был занят — пауза ещё ${leftSec} сек."
+                logger.warn("AICore", msg)
+                return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
+            }
+            val startMs = System.currentTimeMillis()
+            try {
+                val client = getClient()
+                val status = client.checkStatus()
+                if (status != FeatureStatus.AVAILABLE) {
+                    val msg = when (status) {
+                        FeatureStatus.DOWNLOADABLE -> "Модель AICore ещё не скачана (Настройки → Скачать)"
+                        FeatureStatus.DOWNLOADING -> "Модель AICore ещё скачивается"
+                        else -> "AICore недоступен (статус=$status)"
+                    }
+                    logger.warn("AICore", "Запрос прерван: $msg")
+                    return@withLock AppResult.Failure(AppError.AiCoreUnavailable(msg))
                 }
-                logger.warn("AICore", "Запрос прерван: $msg")
-                return@withContext AppResult.Failure(AppError.AiCoreUnavailable(msg))
+
+                val tokenLimit = try {
+                    client.getTokenLimit()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    1024
+                }
+                val safeOutTokens = maxOutputTokens.coerceIn(192, minOf(1200, (tokenLimit * 40 / 100).coerceAtLeast(256)))
+                val safeInputBudget = (tokenLimit - safeOutTokens - 32).coerceAtLeast(300)
+
+                var trimmedUserPrompt = userPrompt
+                var combinedPrompt = "$systemPrompt\n\n$trimmedUserPrompt"
+                var request = buildRequest(combinedPrompt, safeOutTokens, decodedImages)
+
+                var actualPromptTokens = try {
+                    client.countTokens(request).totalTokens
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                var trimRound = 0
+                while (actualPromptTokens != null && actualPromptTokens > safeInputBudget && trimRound < 4 && trimmedUserPrompt.length > 200) {
+                    trimRound++
+                    val ratio = (safeInputBudget.toFloat() / actualPromptTokens.toFloat()).coerceIn(0.45f, 0.9f)
+                    val targetLen = (trimmedUserPrompt.length * ratio * 0.90f).toInt().coerceAtLeast(180)
+                    val cut = trimmedUserPrompt.lastIndexOf('\n', targetLen).takeIf { it >= 120 } ?: targetLen
+                    trimmedUserPrompt = trimmedUserPrompt.take(cut)
+                    combinedPrompt = "$systemPrompt\n\n$trimmedUserPrompt"
+                    request = buildRequest(combinedPrompt, safeOutTokens, decodedImages)
+                    actualPromptTokens = try {
+                        client.countTokens(request).totalTokens
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+
+                logger.info(
+                    "AICore",
+                    "Отправка запроса в Gemini Nano (limit=$tokenLimit, inTokens=${actualPromptTokens ?: "?"}, imgs=${decodedImages.size}, maxOut=$safeOutTokens)",
+                )
+
+                val response = try {
+                    client.generateContent(request)
+                } catch (busyEx: GenAiException) {
+                    val delayDuration = busyEx.retryDelay
+                    val isHardBusyReject = busyEx.aiCoreErrorType == 2 &&
+                        (delayDuration == null || delayDuration.isZero)
+                    if (busyEx.errorCode == GenAiException.ErrorCode.BUSY && !isHardBusyReject && isAppInForeground()) {
+                        val waitMs = (delayDuration?.toMillis() ?: 1_800L).coerceIn(1_800L, 8_000L)
+                        logger.warn("AICore", "AICore BUSY (9) — однократный повтор через ${waitMs} мс")
+                        delay(waitMs)
+                        if (!isAppInForeground()) throw busyEx
+                        client.generateContent(request)
+                    } else {
+                        throw busyEx
+                    }
+                }
+                val text = response.candidates.firstOrNull()?.text
+                if (text.isNullOrBlank()) {
+                    logger.warn("AICore", "AICore вернул пустой ответ (candidates=${response.candidates.size})")
+                    return@withLock AppResult.Failure(AppError.Parse("AICore вернул пустой ответ"))
+                }
+
+                val promptTok = actualPromptTokens ?: TokenEstimator.estimateTokens(combinedPrompt)
+                val completionTok = TokenEstimator.estimateTokens(text)
+                val elapsed = System.currentTimeMillis() - startMs
+                logger.info("AICore", "Ответ получен за ${elapsed} мс (~$completionTok ток.)")
+
+                AppResult.Success(
+                    LlmRawResponse(
+                        content = text,
+                        promptTokens = promptTok,
+                        cachedPromptTokens = 0,
+                        completionTokens = completionTok,
+                        modelUsed = runCatching { client.getBaseModelName() }.getOrNull().orEmpty().ifBlank { modelId },
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t is GenAiException && t.errorCode == GenAiException.ErrorCode.BUSY) {
+                    busyCooldownUntilMs = System.currentTimeMillis() + BUSY_COOLDOWN_MS
+                }
+                val msg = mapDiagnostics(t)
+                logger.error("AICore", "Сбой generateContent: $msg", formatExceptionDetails(t))
+                AppResult.Failure(AppError.AiCoreUnavailable(msg))
             }
-
-            val tokenLimit = runCatching { client.getTokenLimit() }.getOrElse { 1024 }
-            val safeOutTokens = maxOutputTokens.coerceIn(192, (tokenLimit * 40 / 100).coerceAtLeast(256))
-            val safeInputBudget = (tokenLimit - safeOutTokens - 32).coerceAtLeast(300)
-
-            var combinedPrompt = "$systemPrompt\n\n$userPrompt"
-            var request = buildRequest(combinedPrompt, safeOutTokens, decodedImages)
-
-            var actualPromptTokens = runCatching { client.countTokens(request).totalTokens }.getOrNull()
-            var trimRound = 0
-            while (actualPromptTokens != null && actualPromptTokens > safeInputBudget && trimRound < 4) {
-                trimRound++
-                val ratio = (safeInputBudget.toFloat() / actualPromptTokens.toFloat()).coerceIn(0.45f, 0.9f)
-                val targetLen = (combinedPrompt.length * ratio * 0.92f).toInt().coerceAtLeast(350)
-                combinedPrompt = combinedPrompt.take(targetLen)
-                request = buildRequest(combinedPrompt, safeOutTokens, decodedImages)
-                actualPromptTokens = runCatching { client.countTokens(request).totalTokens }.getOrNull()
-            }
-
-            logger.info(
-                "AICore",
-                "Отправка запроса в Gemini Nano (limit=$tokenLimit, inTokens=${actualPromptTokens ?: "?"}, imgs=${decodedImages.size}, maxOut=$safeOutTokens)",
-            )
-
-            val response = client.generateContent(request)
-            val text = response.candidates.firstOrNull()?.text
-            if (text.isNullOrBlank()) {
-                logger.warn("AICore", "AICore вернул пустой ответ (candidates=${response.candidates.size})")
-                return@withContext AppResult.Failure(AppError.Parse("AICore вернул пустой ответ"))
-            }
-
-            val promptTok = actualPromptTokens ?: TokenEstimator.estimateTokens(combinedPrompt)
-            val completionTok = TokenEstimator.estimateTokens(text)
-            val elapsed = System.currentTimeMillis() - startMs
-            logger.info("AICore", "Ответ получен за ${elapsed} мс (~$completionTok ток.)")
-
-            AppResult.Success(
-                LlmRawResponse(
-                    content = text,
-                    promptTokens = promptTok,
-                    cachedPromptTokens = 0,
-                    completionTokens = completionTok,
-                    modelUsed = runCatching { client.getBaseModelName() }.getOrNull().orEmpty().ifBlank { modelId },
-                ),
-            )
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            val msg = mapDiagnostics(t)
-            logger.error("AICore", "Сбой generateContent: $msg", formatExceptionDetails(t))
-            AppResult.Failure(AppError.AiCoreUnavailable(msg))
         }
     }
 
@@ -326,5 +404,9 @@ class AiCoreLlmProvider(
             appendLine("errorCode=${t.errorCode} (${errorCodeName(t.errorCode)}), aiCoreErrorCode=${t.aiCoreErrorCode}, aiCoreErrorType=${t.aiCoreErrorType}, retryDelay=${t.retryDelay}")
         }
         append(t.stackTraceToString().take(1200))
+    }
+
+    companion object {
+        private const val BUSY_COOLDOWN_MS = 25_000L
     }
 }

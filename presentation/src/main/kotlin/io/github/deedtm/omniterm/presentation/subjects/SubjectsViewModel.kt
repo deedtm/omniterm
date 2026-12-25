@@ -5,14 +5,18 @@ import androidx.lifecycle.viewModelScope
 import io.github.deedtm.omniterm.core.result.AppResult
 import io.github.deedtm.omniterm.domain.model.AiJobState
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.repository.AiJobTracker
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
+import io.github.deedtm.omniterm.domain.repository.SubjectMemoryRepository
 import io.github.deedtm.omniterm.domain.repository.SubjectRepository
 import io.github.deedtm.omniterm.domain.usecase.CompileAllSubjectsWithAiUseCase
 import io.github.deedtm.omniterm.domain.usecase.ImportSubjectsFromScheduleUseCase
@@ -26,24 +30,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class SubjectsUiState(
     val subjects: List<Subject> = emptyList(),
     val sourcesBySubject: Map<String, List<DataSource>> = emptyMap(),
+    val generalMemories: List<SubjectMemoryEntry> = emptyList(),
     val userGroupCode: String = "",
     val llmConfig: LlmProviderConfig = LlmProviderConfig(),
     val anonymizeCloudPrompts: Boolean = true,
     val isBusy: Boolean = false,
     val isAiBusy: Boolean = false,
-)
+) {
+    val activeSubjects: List<Subject>
+        get() = subjects.filter { it.rules.lifecycleStatus != CourseLifecycleStatus.COMPLETED }
+
+    val completedSubjects: List<Subject>
+        get() = subjects.filter { it.rules.lifecycleStatus == CourseLifecycleStatus.COMPLETED }
+}
 
 class SubjectsViewModel(
     private val subjectRepository: SubjectRepository,
     sourceRepository: SourceRepository,
     private val profileRepository: ProfileRepository,
+    private val subjectMemoryRepository: SubjectMemoryRepository,
     private val importSubjectsFromSchedule: ImportSubjectsFromScheduleUseCase,
     private val syncAllSources: SyncAllSourcesUseCase,
     private val compileAllSubjectsWithAi: CompileAllSubjectsWithAiUseCase,
@@ -69,9 +83,19 @@ class SubjectsViewModel(
         )
     }
 
-    private val isBusy = MutableStateFlow(false)
-    private val _events = MutableSharedFlow<String>()
+    private val activeOps = MutableStateFlow(0)
+    private val isBusy = activeOps.map { it > 0 }
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private suspend inline fun <T> withBusy(block: () -> T): T {
+        activeOps.update { it + 1 }
+        return try {
+            block()
+        } finally {
+            activeOps.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
 
     private val dataFlow = combine(
         subjectRepository.observeSubjects(includeArchived = false),
@@ -83,13 +107,15 @@ class SubjectsViewModel(
 
     val uiState: StateFlow<SubjectsUiState> = combine(
         dataFlow,
+        subjectMemoryRepository.observeGeneral(),
         llmSettingsRepository.observeConfig(),
         aiJobTracker.state,
         isBusy,
-    ) { (subjects, sources, profile), llmCfg, aiState, busy ->
+    ) { (subjects, sources, profile), generalMemories, llmCfg, aiState, busy ->
         SubjectsUiState(
             subjects = subjects,
             sourcesBySubject = sources.groupBy { it.subjectId },
+            generalMemories = generalMemories.filter { it.status == MemoryStatus.ACTIVE },
             userGroupCode = profile.groupCode,
             llmConfig = llmCfg,
             anonymizeCloudPrompts = profile.anonymizeCloudPrompts,
@@ -134,6 +160,35 @@ class SubjectsViewModel(
         }
     }
 
+    fun setLifecycleStatus(subject: Subject, status: CourseLifecycleStatus) {
+        viewModelScope.launch {
+            val latest = subjectRepository.observeSubject(subject.id).first() ?: subject
+            subjectRepository.upsertSubject(
+                latest.copy(rules = latest.rules.copy(lifecycleStatus = status)),
+            )
+            _events.tryEmit("Статус «${latest.name}»: ${status.labelRu}")
+        }
+    }
+
+    fun resolveGeneralMemory(memoryId: String) {
+        viewModelScope.launch {
+            subjectMemoryRepository.updateStatus(memoryId, MemoryStatus.RESOLVED, null)
+            _events.tryEmit("Заметка закрыта")
+        }
+    }
+
+    fun toggleGeneralMemoryPinned(entry: SubjectMemoryEntry) {
+        viewModelScope.launch {
+            subjectMemoryRepository.togglePinned(entry.id, !entry.pinned)
+        }
+    }
+
+    fun deleteGeneralMemory(memoryId: String) {
+        viewModelScope.launch {
+            subjectMemoryRepository.delete(memoryId)
+        }
+    }
+
     fun updateSubject(
         subject: Subject,
         name: String,
@@ -145,25 +200,26 @@ class SubjectsViewModel(
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
+            val latest = subjectRepository.observeSubject(subject.id).first() ?: subject
             val resolvedTarget = if (assessmentFormat == AssessmentFormat.PASS_FAIL) {
                 "Зачёт"
             } else {
                 targetGrade.ifBlank { "A" }
             }
             subjectRepository.upsertSubject(
-                subject.copy(
+                latest.copy(
                     name = name.trim(),
                     targetGrade = resolvedTarget,
                     examEpochDay = examEpochDay,
                     submissionDaysOfWeek = submissionDays,
-                    rules = subject.rules.copy(
+                    rules = latest.rules.copy(
                         assessmentFormat = assessmentFormat,
                         iconKey = iconKey,
-                        blueprint = subject.rules.blueprint?.copy(assessmentFormat = assessmentFormat),
+                        blueprint = latest.rules.blueprint?.copy(assessmentFormat = assessmentFormat),
                     ),
                 ),
             )
-            _events.emit("Предмет обновлён")
+            _events.tryEmit("Предмет обновлён")
         }
     }
 
@@ -182,29 +238,27 @@ class SubjectsViewModel(
 
     fun applyBatchExamDates(datesBySubjectId: Map<String, Long?>) {
         if (datesBySubjectId.isEmpty()) return
-        val currentById = uiState.value.subjects.associateBy { it.id }
         viewModelScope.launch {
             var updatedCount = 0
             datesBySubjectId.forEach { (id, examDay) ->
-                val subj = currentById[id] ?: return@forEach
+                val subj = subjectRepository.observeSubject(id).first() ?: return@forEach
                 if (subj.examEpochDay != examDay) {
                     subjectRepository.upsertSubject(subj.copy(examEpochDay = examDay))
                     updatedCount++
                 }
             }
             if (updatedCount > 0) {
-                _events.emit("Даты экзаменов обновлены ($updatedCount)")
+                _events.tryEmit("Даты экзаменов обновлены ($updatedCount)")
             } else {
-                _events.emit("Изменений по датам не было")
+                _events.tryEmit("Изменений по датам не было")
             }
         }
     }
 
     fun importSchedule(url: String, groupCode: String) {
         viewModelScope.launch {
-            isBusy.value = true
-            try {
-                val msg = aiJobTracker.runWithKeepAlive(
+            val msg = withBusy {
+                aiJobTracker.runWithKeepAlive(
                     label = "Импорт расписания",
                     notifyTitle = "OmniTerm · импорт расписания",
                     summarize = { it },
@@ -218,18 +272,15 @@ class SubjectsViewModel(
                         is AppResult.Failure -> res.error.message
                     }
                 }
-                _events.emit(msg)
-            } finally {
-                isBusy.value = false
             }
+            _events.tryEmit(msg)
         }
     }
 
     fun syncAll() {
         viewModelScope.launch {
-            isBusy.value = true
-            try {
-                val msg = aiJobTracker.runWithKeepAlive(
+            val msg = withBusy {
+                aiJobTracker.runWithKeepAlive(
                     label = "Обновление источников предметов",
                     notifyTitle = "OmniTerm · источники обновлены",
                     summarize = { it },
@@ -237,10 +288,8 @@ class SubjectsViewModel(
                     val report = syncAllSources(subjectId = null, allowLlmNormalization = false)
                     "Синхронизировано ${report.succeeded} из ${report.total}"
                 }
-                _events.emit(msg)
-            } finally {
-                isBusy.value = false
             }
+            _events.tryEmit(msg)
         }
     }
 }

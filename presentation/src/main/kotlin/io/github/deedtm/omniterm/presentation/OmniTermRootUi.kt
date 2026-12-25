@@ -8,11 +8,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
-import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -60,12 +63,12 @@ import io.github.deedtm.omniterm.domain.usecase.ApplyInboxProposalsUseCase
 import io.github.deedtm.omniterm.domain.usecase.GenerateAiStudyPlanUseCase
 import io.github.deedtm.omniterm.domain.usecase.ParseInboxWithAiUseCase
 import io.github.deedtm.omniterm.presentation.components.GlobalAiStatusBanner
+import io.github.deedtm.omniterm.presentation.calendar.WeekCalendarScreen
 import io.github.deedtm.omniterm.presentation.dashboard.DashboardScreen
 import io.github.deedtm.omniterm.presentation.dashboard.InboxDialogState
 import io.github.deedtm.omniterm.presentation.inbox.InboxIntakeDialog
 import io.github.deedtm.omniterm.presentation.inbox.PendingInboxPayload
 import io.github.deedtm.omniterm.presentation.inbox.SharedInboxHolder
-import io.github.deedtm.omniterm.presentation.info.InfoScreen
 import io.github.deedtm.omniterm.presentation.navigation.OmniTermRoute
 import io.github.deedtm.omniterm.presentation.onboarding.OnboardingScreen
 import io.github.deedtm.omniterm.presentation.settings.DiagnosticLogDialog
@@ -153,14 +156,19 @@ class RootViewModel(
 
     val incomingPayload: StateFlow<PendingInboxPayload?> = sharedInboxHolder.pendingPayload
     val incomingTelegramSync: StateFlow<TelegramSyncResult?> = sharedInboxHolder.pendingTelegramResult
+    val incomingRoute: StateFlow<String?> = sharedInboxHolder.pendingNavigationRoute
+
+    fun consumeIncomingRoute(): String? = sharedInboxHolder.consumeRoute()
 
     private val _sharedInboxState = MutableStateFlow(InboxDialogState())
     val sharedInboxState: StateFlow<InboxDialogState> = _sharedInboxState.asStateFlow()
 
     private var pendingTelegramWatermarks: Map<String, Long> = emptyMap()
+    private var inboxSessionGeneration: Long = 0L
 
     fun openIncomingPayloadIfPresent() {
         val payload = sharedInboxHolder.consumePayload() ?: return
+        inboxSessionGeneration++
         pendingTelegramWatermarks = emptyMap()
         _sharedInboxState.value = InboxDialogState(
             isOpen = true,
@@ -173,6 +181,7 @@ class RootViewModel(
     fun openIncomingTelegramIfPresent() {
         val tg = sharedInboxHolder.consumeTelegramResult() ?: return
         val parseRes = tg.parseResult ?: return
+        inboxSessionGeneration++
         pendingTelegramWatermarks = tg.watermarkUpdates
         val header = "Telegram «${tg.folderTitle}» · чатов: ${tg.chatsScanned}, топиков: ${tg.topicsScanned}, " +
             "важных: ${tg.keptMessagesCount}/${tg.rawMessagesScanned}"
@@ -186,7 +195,14 @@ class RootViewModel(
         )
     }
 
+    fun openBlankInbox() {
+        inboxSessionGeneration++
+        pendingTelegramWatermarks = emptyMap()
+        _sharedInboxState.value = InboxDialogState(isOpen = true)
+    }
+
     fun dismissSharedInbox() {
+        inboxSessionGeneration++
         pendingTelegramWatermarks = emptyMap()
         _sharedInboxState.value = InboxDialogState()
     }
@@ -198,62 +214,95 @@ class RootViewModel(
         modelId: String?,
     ) {
         if (aiJobTracker.state.value is AiJobState.Running) return
+        val parseGen = ++inboxSessionGeneration
         viewModelScope.launch {
             _sharedInboxState.value = _sharedInboxState.value.copy(isParsing = true, parseError = null)
-            val autoApply = autoApplyUpdates.value
-            val outcome = aiJobTracker.runWithKeepAlive(
-                label = "Разбор вброса",
-                notifyTitle = "OmniTerm · вброс обработан",
-                summarize = { it.second },
-            ) {
-                when (val res = parseInboxWithAi(rawText, provider, modelId, attachments)) {
-                    is AppResult.Success -> {
-                        val parsed = res.value
-                        if (autoApply) {
-                            val applied = if (parsed.proposals.isNotEmpty()) applyInboxProposals(parsed.proposals) else null
-                            if (applied is AppResult.Success && applied.value > 0) {
-                                generateAiStudyPlan(forceRegenerate = true)
-                                Triple(InboxDialogState(), "Применено: ${applied.value}", null)
+            try {
+                val autoApply = autoApplyUpdates.value
+                val outcome = aiJobTracker.runWithKeepAlive(
+                    label = "Разбор вброса",
+                    notifyTitle = "OmniTerm · вброс обработан",
+                    summarize = { it.second },
+                ) {
+                    when (val res = parseInboxWithAi(rawText, provider, modelId, attachments)) {
+                        is AppResult.Success -> {
+                            val parsed = res.value
+                            if (autoApply) {
+                                val applied = if (parsed.proposals.isNotEmpty()) applyInboxProposals(parsed.proposals) else null
+                                when {
+                                    applied is AppResult.Failure -> Triple(
+                                        _sharedInboxState.value.copy(
+                                            isParsing = false,
+                                            parseError = applied.error.message,
+                                            parseResult = parsed,
+                                        ),
+                                        applied.error.message,
+                                        applied.error.message,
+                                    )
+                                    applied is AppResult.Success && applied.value > 0 -> {
+                                        generateAiStudyPlan(forceRegenerate = true)
+                                        Triple(InboxDialogState(), "Применено: ${applied.value}", null)
+                                    }
+                                    else -> Triple(InboxDialogState(), parsed.summary.ifBlank { "Готово" }, null)
+                                }
                             } else {
-                                Triple(InboxDialogState(), parsed.summary.ifBlank { "Готово" }, null)
+                                Triple(
+                                    _sharedInboxState.value.copy(
+                                        isParsing = false,
+                                        parseError = null,
+                                        parseResult = parsed,
+                                    ),
+                                    "Распознано действий: ${parsed.proposals.size}",
+                                    null,
+                                )
                             }
-                        } else {
-                            Triple(
-                                _sharedInboxState.value.copy(
-                                    isParsing = false,
-                                    parseError = null,
-                                    parseResult = parsed,
-                                ),
-                                "Распознано действий: ${parsed.proposals.size}",
-                                null,
-                            )
                         }
+                        is AppResult.Failure -> Triple(
+                            _sharedInboxState.value.copy(
+                                isParsing = false,
+                                parseError = res.error.message,
+                            ),
+                            res.error.message,
+                            res.error.message,
+                        )
                     }
-                    is AppResult.Failure -> Triple(
-                        _sharedInboxState.value.copy(
-                            isParsing = false,
-                            parseError = res.error.message,
-                        ),
-                        res.error.message,
-                        res.error.message,
-                    )
+                }
+                if (inboxSessionGeneration == parseGen) {
+                    _sharedInboxState.value = outcome.first
+                }
+            } finally {
+                if (inboxSessionGeneration == parseGen && _sharedInboxState.value.isParsing) {
+                    _sharedInboxState.value = _sharedInboxState.value.copy(isParsing = false)
                 }
             }
-            _sharedInboxState.value = outcome.first
         }
     }
 
     fun applySharedInbox(proposals: List<InboxProposal>, refreshAiAfter: Boolean) {
         val watermarks = pendingTelegramWatermarks
-        pendingTelegramWatermarks = emptyMap()
+        val applyGen = inboxSessionGeneration
         viewModelScope.launch {
-            val res = applyInboxProposals(proposals)
-            if (watermarks.isNotEmpty()) {
-                telegramRepository.commitWatermarks(watermarks)
-            }
-            _sharedInboxState.value = InboxDialogState()
-            if (res is AppResult.Success && res.value > 0 && refreshAiAfter) {
-                generateAiStudyPlan(forceRegenerate = true)
+            when (val res = applyInboxProposals(proposals)) {
+                is AppResult.Success -> {
+                    if (watermarks.isNotEmpty()) {
+                        telegramRepository.commitWatermarks(watermarks)
+                    }
+                    if (inboxSessionGeneration == applyGen) {
+                        pendingTelegramWatermarks = emptyMap()
+                        _sharedInboxState.value = InboxDialogState()
+                    }
+                    if (res.value > 0 && refreshAiAfter) {
+                        generateAiStudyPlan(forceRegenerate = true)
+                    }
+                }
+                is AppResult.Failure -> {
+                    if (inboxSessionGeneration == applyGen) {
+                        _sharedInboxState.value = _sharedInboxState.value.copy(
+                            isParsing = false,
+                            parseError = res.error.message,
+                        )
+                    }
+                }
             }
         }
     }
@@ -276,6 +325,7 @@ fun OmniTermRootUi(
     val diagnosticLogs by rootViewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val incomingPayload by rootViewModel.incomingPayload.collectAsStateWithLifecycle()
     val incomingTelegram by rootViewModel.incomingTelegramSync.collectAsStateWithLifecycle()
+    val incomingRoute by rootViewModel.incomingRoute.collectAsStateWithLifecycle()
     val sharedInbox by rootViewModel.sharedInboxState.collectAsStateWithLifecycle()
     val autoApply by rootViewModel.autoApplyUpdates.collectAsStateWithLifecycle()
     val availableUpdate by rootViewModel.availableUpdate.collectAsStateWithLifecycle()
@@ -330,12 +380,17 @@ fun OmniTermRootUi(
             }
 
             val topTabs = listOf(
-                Triple(OmniTermRoute.Dashboard, "Главная", Icons.Outlined.Dashboard),
-                Triple(OmniTermRoute.Subjects, "Предметы", Icons.Outlined.Book),
-                Triple(OmniTermRoute.Info, "Инфо", Icons.Outlined.Bookmarks),
+                Triple(OmniTermRoute.Dashboard, "Сегодня", Icons.Outlined.Dashboard),
+                Triple(OmniTermRoute.Week, "Неделя", Icons.Outlined.CalendarMonth),
+                Triple(OmniTermRoute.Subjects, "Курсы", Icons.Outlined.Book),
                 Triple(OmniTermRoute.Settings, "Настройки", Icons.Outlined.Settings),
             )
             val showBottomBar = currentRoute in topTabs.map { it.first.route }
+            val showGlobalInboxFab = currentRoute in listOf(
+                OmniTermRoute.Dashboard.route,
+                OmniTermRoute.Week.route,
+                OmniTermRoute.Subjects.route,
+            )
             val showAiBanner = currentRoute != OmniTermRoute.Onboarding.route
 
             fun navigateToTopTab(route: String) {
@@ -348,8 +403,33 @@ fun OmniTermRootUi(
                 }
             }
 
+            LaunchedEffect(incomingRoute, currentRoute) {
+                if (currentRoute != null && currentRoute != OmniTermRoute.Onboarding.route && incomingRoute != null) {
+                    val target = rootViewModel.consumeIncomingRoute() ?: return@LaunchedEffect
+                    when {
+                        target == OmniTermRoute.Week.route ||
+                            target == OmniTermRoute.Dashboard.route ||
+                            target == OmniTermRoute.Subjects.route ||
+                            target == OmniTermRoute.Settings.route -> navigateToTopTab(target)
+                        else -> navController.navigate(target) { launchSingleTop = true }
+                    }
+                }
+            }
+
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                floatingActionButton = {
+                    if (showGlobalInboxFab) {
+                        ExtendedFloatingActionButton(
+                            onClick = { rootViewModel.openBlankInbox() },
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                            text = { Text("Вброс", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) },
+                        )
+                    }
+                },
                 bottomBar = {
                     Column {
                         if (showAiBanner) {
@@ -416,6 +496,13 @@ fun OmniTermRootUi(
                             onOpenSubjectsTab = { navigateToTopTab(OmniTermRoute.Subjects.route) },
                         )
                     }
+                    composable(OmniTermRoute.Week.route) {
+                        WeekCalendarScreen(
+                            onOpenSubject = { id ->
+                                navController.navigate(OmniTermRoute.SubjectDetail.create(id))
+                            },
+                        )
+                    }
                     composable(OmniTermRoute.Subjects.route) {
                         SubjectsScreen(
                             onOpenSubject = { id ->
@@ -432,9 +519,6 @@ fun OmniTermRootUi(
                             subjectId = subjectId,
                             onBack = { navController.popBackStack() },
                         )
-                    }
-                    composable(OmniTermRoute.Info.route) {
-                        InfoScreen()
                     }
                     composable(OmniTermRoute.Settings.route) {
                         SettingsScreen()

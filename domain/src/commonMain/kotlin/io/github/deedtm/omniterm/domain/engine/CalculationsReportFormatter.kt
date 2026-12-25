@@ -193,12 +193,13 @@ object CalculationsReportFormatter {
         val imp = (state?.rules ?: subject?.rules)?.importance?.labelRu ?: "—"
         val manualTemp = (state?.rules ?: subject?.rules)?.manualTemperature?.let { ", статус: ${it.labelRu} (вручную)" }.orEmpty()
         appendLine("### $title (цель: $formatStr, важность: $imp$manualTemp)")
-        val activeFacts = (state?.rules ?: subject?.rules)?.activeFacts.orEmpty().filter { !it.resolved }
-        if (activeFacts.isNotEmpty()) {
-            appendLine("- **Актуальные факты и разовые результаты (${activeFacts.size})**:")
-            activeFacts.forEach { f ->
-                val detail = f.summary.takeIf { it.isNotBlank() }?.let { " — ${maskText(it, profile, anonymize)}" }.orEmpty()
-                appendLine("  - [${f.kind.labelRu}] ${maskText(f.title, profile, anonymize)}$detail")
+        val activeMemories = state?.memoryEntries.orEmpty()
+            .filter { it.status == io.github.deedtm.omniterm.domain.model.MemoryStatus.ACTIVE }
+        if (activeMemories.isNotEmpty()) {
+            appendLine("- **Актуальный контекст (${activeMemories.size})**:")
+            activeMemories.forEach { m ->
+                val detail = m.detail.takeIf { it.isNotBlank() }?.let { " — ${maskText(it, profile, anonymize)}" }.orEmpty()
+                appendLine("  - [${m.category.labelRu}] ${maskText(m.title, profile, anonymize)}$detail")
             }
         }
         subject?.rules?.blueprint?.let { bp ->

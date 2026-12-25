@@ -38,6 +38,7 @@ class SubjectRepositoryImpl(
     private val checklistDao: ChecklistDao,
     private val metricDao: SubjectMetricDao,
     private val metricHistoryDao: MetricHistoryDao,
+    private val subjectMemoryDao: io.github.deedtm.omniterm.data.local.db.SubjectMemoryDao? = null,
 ) : SubjectRepository {
     override fun observeSubjects(includeArchived: Boolean): Flow<List<Subject>> {
         return subjectDao.observeSubjects(includeArchived).map { list -> list.map { it.toDomain() } }
@@ -52,6 +53,7 @@ class SubjectRepositoryImpl(
     }
 
     override suspend fun deleteSubject(subjectId: String) {
+        subjectMemoryDao?.deleteBySubjectId(subjectId)
         subjectDao.deleteById(subjectId)
     }
 

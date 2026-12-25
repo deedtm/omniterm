@@ -5,6 +5,7 @@ import io.github.deedtm.omniterm.domain.model.AiStudyPlan
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.AutoTrackerSpec
 import io.github.deedtm.omniterm.domain.model.CourseBlueprint
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.CourseScoringMode
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.CourseUrgencyPolicy
@@ -15,6 +16,7 @@ import io.github.deedtm.omniterm.domain.model.InboxActionType
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
 import io.github.deedtm.omniterm.domain.model.InboxProposal
 import io.github.deedtm.omniterm.domain.model.MappedTaskColumn
+import io.github.deedtm.omniterm.domain.model.MemoryCategory
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.PlannedAction
 import io.github.deedtm.omniterm.domain.model.SheetKind
@@ -54,6 +56,7 @@ data class ParsedAiSheetEvaluation(
     val groupMedian: Double?,
     val groupMax: Double?,
     val studentPercentile: Float?,
+    val peerScores: List<Double> = emptyList(),
     val gradeLabel: String,
     val admissionStatus: String,
     val laggingTasks: List<ParsedAiSheetLaggingTask>,
@@ -194,6 +197,12 @@ object JsonExtractor {
         val checkingFormat: String? = null,
         val importance: String? = null,
         val iconKey: String? = null,
+        val topicKey: String? = null,
+        val memoryCategory: String? = null,
+        val replacesMemoryIds: List<String>? = null,
+        val validUntilIsoDate: String? = null,
+        val finalResultLabel: String? = null,
+        val lifecycleStatus: String? = null,
     )
 
     @Serializable
@@ -216,6 +225,7 @@ object JsonExtractor {
         val groupMedian: Double? = null,
         val groupMax: Double? = null,
         val studentPercentile: Double? = null,
+        val peerScores: List<Double>? = null,
         val gradeLabel: String? = null,
         val admissionStatus: String? = null,
         val laggingTasks: List<AiSheetLagTaskDto>? = null,
@@ -259,26 +269,46 @@ object JsonExtractor {
         return stripped.substring(start)
     }
 
+    private enum class FrameState {
+        OBJ_KEY_OR_END,
+        OBJ_COLON,
+        OBJ_VALUE,
+        OBJ_COMMA_OR_END,
+        ARR_VAL_OR_END,
+        ARR_COMMA_OR_END,
+    }
+
     /**
-     * Repairs common on-device LLM JSON failures:
+     * Repairs common on-device LLM JSON failures using an explicit per-frame state machine:
      * 1) Markdown fences & surrounding prose
      * 2) Unescaped ASCII double quotes inside Russian/prose string values (e.g. `"в "темпе""`)
-     * 3) Raw unescaped newlines/tabs or stray backslashes inside strings
-     * 4) Output truncated mid-string / mid-key / mid-array at token limit
-     * 5) Trailing commas before closing braces/brackets
+     * 3) Stray quotes right after closing `]` or `}` (e.g. `...FX."]"}"}` from Gemini Nano)
+     * 4) Raw unescaped newlines/tabs or stray backslashes inside strings
+     * 5) Output truncated mid-string / mid-key / mid-array at token limit
+     * 6) Trailing commas and mismatched closers
      */
     fun repairJson(raw: String): String {
         val extracted = extractJsonObject(raw)
         if (!extracted.startsWith('{')) return extracted
 
         val sb = StringBuilder(extracted.length + 32)
-        val stack = ArrayList<Char>()
-        // Index in sb right before the active unfinished key inside the current object, if any.
+        val stack = ArrayList<FrameState>()
         var lastKeyStartInSb = -1
-        var sawColonForCurrentMember = false
         var inString = false
         var escaped = false
         var currentStringIsKey = false
+
+        fun top(): FrameState? = stack.lastOrNull()
+        fun setTop(state: FrameState) {
+            if (stack.isNotEmpty()) stack[stack.lastIndex] = state
+        }
+        fun markParentValueComplete() {
+            when (top()) {
+                FrameState.OBJ_VALUE -> setTop(FrameState.OBJ_COMMA_OR_END)
+                FrameState.ARR_VAL_OR_END -> setTop(FrameState.ARR_COMMA_OR_END)
+                else -> Unit
+            }
+        }
 
         var i = 0
         while (i < extracted.length) {
@@ -296,126 +326,205 @@ object JsonExtractor {
                         sb.append('\\')
                         escaped = true
                     } else {
-                        // Escape stray backslashes (e.g. LaTeX commands in notes)
                         sb.append("\\\\")
                     }
                     i++
                     continue
                 }
                 when (ch) {
-                    '\r' -> {
-                        i++
-                        continue
-                    }
-                    '\n' -> {
-                        sb.append("\\n")
-                        i++
-                        continue
-                    }
-                    '\t' -> {
-                        sb.append("\\t")
-                        i++
-                        continue
-                    }
+                    '\r' -> Unit
+                    '\n' -> sb.append("\\n")
+                    '\t' -> sb.append("\\t")
                     '"' -> {
                         if (isLikelyClosingQuote(extracted, i)) {
                             sb.append('"')
                             inString = false
+                            if (currentStringIsKey) {
+                                setTop(FrameState.OBJ_COLON)
+                            } else {
+                                markParentValueComplete()
+                            }
+                            currentStringIsKey = false
                         } else {
                             sb.append("\\\"")
                         }
-                        i++
-                        continue
                     }
-                    else -> {
-                        if (ch.code < 0x20) {
-                            sb.append(' ')
-                        } else {
-                            sb.append(ch)
-                        }
-                        i++
-                        continue
-                    }
+                    else -> sb.append(if (ch.code < 0x20) ' ' else ch)
                 }
+                i++
+                continue
             }
 
             // Outside string
-            when (ch) {
-                '"' -> {
-                    val top = stack.lastOrNull()
-                    if (top == '{' && !sawColonForCurrentMember) {
-                        currentStringIsKey = true
-                        lastKeyStartInSb = sb.length
-                    } else {
-                        currentStringIsKey = false
+            when {
+                ch.isWhitespace() -> sb.append(ch)
+                ch == '"' -> {
+                    when (top()) {
+                        FrameState.OBJ_KEY_OR_END -> {
+                            currentStringIsKey = true
+                            lastKeyStartInSb = sb.length
+                            sb.append('"')
+                            inString = true
+                        }
+                        FrameState.OBJ_VALUE, FrameState.ARR_VAL_OR_END -> {
+                            currentStringIsKey = false
+                            sb.append('"')
+                            inString = true
+                        }
+                        FrameState.OBJ_COMMA_OR_END, FrameState.ARR_COMMA_OR_END -> {
+                            val next = peekNonWhitespace(extracted, i + 1)
+                            if (next == '}' || next == ']' || next == '"' || next == null) {
+                                // Stray quote emitted right after `]` / `}` / value (e.g. `...FX."]"}"}`) — drop it!
+                            } else {
+                                // Missing comma before next key or array element
+                                sb.append(',')
+                                if (top() == FrameState.OBJ_COMMA_OR_END) {
+                                    currentStringIsKey = true
+                                    lastKeyStartInSb = sb.length
+                                    setTop(FrameState.OBJ_KEY_OR_END)
+                                } else {
+                                    currentStringIsKey = false
+                                    setTop(FrameState.ARR_VAL_OR_END)
+                                }
+                                sb.append('"')
+                                inString = true
+                            }
+                        }
+                        FrameState.OBJ_COLON -> {
+                            val next = peekNonWhitespace(extracted, i + 1)
+                            if (next == '}' || next == ']' || next == null) {
+                                // drop stray quote
+                            } else {
+                                sb.append(':')
+                                currentStringIsKey = false
+                                sb.append('"')
+                                inString = true
+                                setTop(FrameState.OBJ_VALUE)
+                            }
+                        }
+                        null -> break
                     }
-                    sb.append('"')
-                    inString = true
                 }
-                '{' -> {
-                    stack.add('{')
-                    sawColonForCurrentMember = false
+                ch == '{' -> {
+                    if (top() == null && sb.isNotEmpty()) break
+                    if (top() == FrameState.OBJ_COLON) {
+                        setTop(FrameState.OBJ_VALUE)
+                        sb.append(':')
+                    }
+                    stack.add(FrameState.OBJ_KEY_OR_END)
                     lastKeyStartInSb = -1
                     sb.append('{')
                 }
-                '[' -> {
-                    stack.add('[')
-                    sawColonForCurrentMember = false
+                ch == '[' -> {
+                    if (top() == FrameState.OBJ_COLON) {
+                        setTop(FrameState.OBJ_VALUE)
+                        sb.append(':')
+                    }
+                    stack.add(FrameState.ARR_VAL_OR_END)
                     lastKeyStartInSb = -1
                     sb.append('[')
                 }
-                ':' -> {
-                    sawColonForCurrentMember = true
-                    sb.append(':')
+                ch == ':' -> {
+                    if (top() == FrameState.OBJ_COLON) {
+                        setTop(FrameState.OBJ_VALUE)
+                        sb.append(':')
+                    }
                 }
-                ',' -> {
+                ch == ',' -> {
                     val nextChar = peekNonWhitespace(extracted, i + 1)
                     if (nextChar == '}' || nextChar == ']') {
-                        // Drop trailing comma before closing bracket/brace
+                        // Drop trailing comma
                     } else {
-                        sb.append(',')
-                        if (stack.lastOrNull() == '{') {
-                            sawColonForCurrentMember = false
-                            lastKeyStartInSb = -1
+                        when (top()) {
+                            FrameState.OBJ_COMMA_OR_END -> {
+                                sb.append(',')
+                                setTop(FrameState.OBJ_KEY_OR_END)
+                                lastKeyStartInSb = -1
+                            }
+                            FrameState.ARR_COMMA_OR_END -> {
+                                sb.append(',')
+                                setTop(FrameState.ARR_VAL_OR_END)
+                            }
+                            else -> Unit
                         }
                     }
                 }
-                '}', ']' -> {
-                    if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
-                    sawColonForCurrentMember = stack.lastOrNull() == '{'
-                    lastKeyStartInSb = -1
-                    sb.append(ch)
+                ch == '}' -> {
+                    val topState = top()
+                    if (topState == FrameState.OBJ_KEY_OR_END ||
+                        topState == FrameState.OBJ_COMMA_OR_END ||
+                        topState == FrameState.OBJ_COLON
+                    ) {
+                        if (topState == FrameState.OBJ_COLON && lastKeyStartInSb >= 0) {
+                            sb.setLength(lastKeyStartInSb)
+                            trimTrailingCommaOrSpace(sb)
+                        }
+                        stack.removeAt(stack.lastIndex)
+                        lastKeyStartInSb = -1
+                        sb.append('}')
+                        markParentValueComplete()
+                        if (stack.isEmpty()) break
+                    }
                 }
-                else -> sb.append(ch)
+                ch == ']' -> {
+                    val topState = top()
+                    if (topState == FrameState.ARR_VAL_OR_END || topState == FrameState.ARR_COMMA_OR_END) {
+                        stack.removeAt(stack.lastIndex)
+                        lastKeyStartInSb = -1
+                        sb.append(']')
+                        markParentValueComplete()
+                    }
+                }
+                else -> {
+                    if (top() == FrameState.OBJ_VALUE || top() == FrameState.ARR_VAL_OR_END) {
+                        sb.append(ch)
+                        val nextCh = extracted.getOrNull(i + 1)
+                        if (nextCh == null || nextCh == ',' || nextCh == '}' || nextCh == ']' || nextCh.isWhitespace()) {
+                            markParentValueComplete()
+                        }
+                    }
+                }
             }
             i++
         }
 
-        // If truncated inside a string:
         if (inString) {
-            if (currentStringIsKey && stack.lastOrNull() == '{' && lastKeyStartInSb >= 0) {
-                // Truncated mid-key (e.g. `,"st`): roll back to before that incomplete key
+            if (currentStringIsKey && lastKeyStartInSb >= 0) {
                 sb.setLength(lastKeyStartInSb)
             } else {
-                if (sb.endsWith("\\")) {
-                    sb.setLength(sb.length - 1)
-                }
+                if (sb.endsWith("\\")) sb.setLength(sb.length - 1)
                 sb.append('"')
+                markParentValueComplete()
             }
-        } else if (stack.lastOrNull() == '{' && !sawColonForCurrentMember && lastKeyStartInSb >= 0) {
-            // Truncated right after closed key before colon (e.g. `,"statusNote"`)
+        } else if (top() == FrameState.OBJ_COLON && lastKeyStartInSb >= 0) {
             sb.setLength(lastKeyStartInSb)
         }
 
-        // Clean incomplete tail after truncation (`,"key":`, `,`, bare partial `tr`/`fa`/`nu`, trailing `.` / `-`)
-        trimDanglingJsonTail(sb, stack)
+        val charStack = stack.map { frame ->
+            when (frame) {
+                FrameState.OBJ_KEY_OR_END,
+                FrameState.OBJ_COLON,
+                FrameState.OBJ_VALUE,
+                FrameState.OBJ_COMMA_OR_END,
+                -> '{'
+                FrameState.ARR_VAL_OR_END,
+                FrameState.ARR_COMMA_OR_END,
+                -> '['
+            }
+        }
+        trimDanglingJsonTail(sb, charStack)
 
-        // Close any remaining open containers in reverse stack order
-        for (idx in stack.lastIndex downTo 0) {
-            sb.append(if (stack[idx] == '{') '}' else ']')
+        for (idx in charStack.lastIndex downTo 0) {
+            sb.append(if (charStack[idx] == '{') '}' else ']')
         }
 
         return sb.toString()
+    }
+
+    private fun trimTrailingCommaOrSpace(sb: StringBuilder) {
+        while (sb.isNotEmpty() && (sb.last().isWhitespace() || sb.last() == ',')) {
+            sb.setLength(sb.length - 1)
+        }
     }
 
     private fun trimDanglingJsonTail(sb: StringBuilder, stack: List<Char>) {
@@ -572,7 +681,12 @@ object JsonExtractor {
         val jsonStr = repairJson(rawContent)
         val decoded = runCatching { dataJson.decodeFromString<PlanDto>(jsonStr) }
         val dto = decoded.getOrElse { ex ->
-            return null to "${ex::class.simpleName}: ${ex.message}"
+            val salvaged = salvagePlanDto(rawContent)
+            if (salvaged != null) {
+                salvaged
+            } else {
+                return null to "${ex::class.simpleName}: ${ex.message}"
+            }
         }
         if (dto.executiveSummary.isBlank() && dto.allocations.isEmpty() && dto.prioritizedTasks.isEmpty()) {
             return null to "План пуст (нет executiveSummary, allocations и prioritizedTasks)"
@@ -591,8 +705,16 @@ object JsonExtractor {
                         alloc.copy(sharePercent = ((alloc.weeklyHours.coerceAtLeast(0f) / sumHours) * 100.0).roundToInt())
                     }
                 } else {
-                    val equal = (100 / cleanAllocs.size).coerceAtLeast(1)
-                    cleanAllocs.map { it.copy(sharePercent = equal) }
+                    val activeCount = cleanAllocs.count { !it.temperature.equals(CourseTemperature.CALM.name, ignoreCase = true) }
+                    if (activeCount == 0) {
+                        cleanAllocs.map { it.copy(sharePercent = 0) }
+                    } else {
+                        val equal = (100 / activeCount).coerceAtLeast(1)
+                        cleanAllocs.map { alloc ->
+                            if (alloc.temperature.equals(CourseTemperature.CALM.name, ignoreCase = true)) alloc.copy(sharePercent = 0)
+                            else alloc.copy(sharePercent = equal)
+                        }
+                    }
                 }
             }
         } else {
@@ -1072,11 +1194,43 @@ object JsonExtractor {
             groupMedian = dto.groupMedian,
             groupMax = dto.groupMax?.takeIf { it >= 0.0 },
             studentPercentile = pct,
+            peerScores = dto.peerScores.orEmpty().filter { it.isFinite() },
             gradeLabel = dto.gradeLabel?.trim().orEmpty().take(32),
             admissionStatus = dto.admissionStatus?.trim().orEmpty().take(48),
             laggingTasks = tasks,
             summaryNote = dto.summaryNote?.trim().orEmpty().take(260),
         ) to null
+    }
+
+    private fun salvagePlanDto(rawContent: String): PlanDto? {
+        val summaryMatch = Regex(""""executiveSummary"\s*:\s*"([^"]{8,400})"""").find(rawContent)
+        val exec = summaryMatch?.groupValues?.get(1)?.trim().orEmpty()
+        val repaired = repairJson(rawContent)
+        val depthOneCommas = mutableListOf<Int>()
+        var inStr = false
+        var esc = false
+        var depth = 0
+        for (i in repaired.indices) {
+            val ch = repaired[i]
+            if (esc) { esc = false; continue }
+            if (ch == '\\' && inStr) { esc = true; continue }
+            if (ch == '"') { inStr = !inStr; continue }
+            if (!inStr) {
+                when (ch) {
+                    '{', '[' -> depth++
+                    '}', ']' -> depth--
+                    ',' -> if (depth == 1) depthOneCommas.add(i)
+                }
+            }
+        }
+        for (commaIdx in depthOneCommas.asReversed().take(8)) {
+            val candidate = repairJson(repaired.substring(0, commaIdx))
+            val parsed = runCatching { dataJson.decodeFromString<PlanDto>(candidate) }.getOrNull()
+            if (parsed != null && (parsed.executiveSummary.isNotBlank() || parsed.allocations.isNotEmpty())) {
+                return parsed
+            }
+        }
+        return if (exec.isNotBlank()) PlanDto(executiveSummary = exec) else null
     }
 
     fun parseMaterialNorm(rawContent: String): MaterialNormDto? = parseMaterialNormWithError(rawContent).first
@@ -1119,6 +1273,8 @@ object JsonExtractor {
                         }
                 }
                 ?: if (actionType != InboxActionType.ADD_INFO_NOTE &&
+                    actionType != InboxActionType.UPSERT_MEMORY &&
+                    actionType != InboxActionType.RESOLVE_MEMORY &&
                     actionType != InboxActionType.CREATE_SUBJECT &&
                     (rawNameWanted == null || rawNameWanted.lowercase() !in batchCreatedNames)
                 ) {
@@ -1134,6 +1290,8 @@ object JsonExtractor {
             if (matchedSubject == null &&
                 !refersToBatchCreated &&
                 actionType != InboxActionType.ADD_INFO_NOTE &&
+                actionType != InboxActionType.UPSERT_MEMORY &&
+                actionType != InboxActionType.RESOLVE_MEMORY &&
                 actionType != InboxActionType.CREATE_SUBJECT
             ) {
                 return@mapIndexedNotNull null
@@ -1149,7 +1307,9 @@ object JsonExtractor {
                 ?: when (actionType) {
                     InboxActionType.SET_TEMPERATURE -> "Статус: ${CourseTemperature.parseOrNull(a.temperature)?.labelRu ?: "обновлён"}"
                     InboxActionType.UPDATE_SUBJECT_SETTINGS -> "Обновить настройки: ${matchedSubject?.name ?: "предмет"}"
+                    InboxActionType.MARK_COURSE_COMPLETED -> "Завершить курс: ${matchedSubject?.name ?: "предмет"}"
                     InboxActionType.DELETE_SUBJECT -> "Удалить: ${matchedSubject?.name ?: "предмет"}"
+                    InboxActionType.RESOLVE_MEMORY -> "Закрыть устаревшую заметку"
                     InboxActionType.ATTACH_SOURCE,
                     InboxActionType.ATTACH_PERMANENT_SHEET,
                     -> "Источник курса"
@@ -1229,6 +1389,12 @@ object JsonExtractor {
                 sourceType = parsedSourceType,
                 importance = parsedImportance,
                 iconKey = a.iconKey?.trim()?.takeIf { it.isNotEmpty() }?.take(32),
+                topicKey = a.topicKey?.trim()?.takeIf { it.isNotEmpty() }?.take(48),
+                memoryCategory = parseMemoryCategory(a.memoryCategory, factKind, infoCategory),
+                replacesMemoryIds = a.replacesMemoryIds.orEmpty().map { it.trim() }.filter { it.isNotEmpty() },
+                validUntilIsoDate = a.validUntilIsoDate?.trim()?.takeIf { isoDateRegex.matches(it) },
+                finalResultLabel = a.finalResultLabel?.trim()?.takeIf { it.isNotEmpty() }?.take(32),
+                lifecycleStatus = parseLifecycleStatus(a.lifecycleStatus),
                 selected = true,
             )
         }
@@ -1243,6 +1409,14 @@ object JsonExtractor {
     private fun parseInboxActionType(raw: String?): InboxActionType? {
         val norm = raw.orEmpty().trim().uppercase()
         return when {
+            norm.contains("MARK_COURSE_COMPLETED") || norm.contains("COURSE_COMPLETE") ||
+                norm.contains("COMPLETE_COURSE") || norm.contains("FINISH_COURSE") ->
+                InboxActionType.MARK_COURSE_COMPLETED
+            norm.contains("RESOLVE_MEMORY") || norm.contains("CLOSE_MEMORY") ||
+                norm.contains("ARCHIVE_MEMORY") || norm.contains("DELETE_MEMORY") ->
+                InboxActionType.RESOLVE_MEMORY
+            norm.contains("UPSERT_MEMORY") || norm.contains("UPDATE_MEMORY") || norm.contains("MEMORY") ->
+                InboxActionType.UPSERT_MEMORY
             norm.contains("CREATE_SUBJECT") || norm.contains("ADD_SUBJECT") -> InboxActionType.CREATE_SUBJECT
             norm.contains("UPDATE_SUBJECT") || norm.contains("EDIT_SUBJECT") || norm.contains("SETTINGS") || norm.contains("RENAME_SUBJECT") ->
                 InboxActionType.UPDATE_SUBJECT_SETTINGS
@@ -1255,6 +1429,35 @@ object JsonExtractor {
             norm.contains("TEMP") -> InboxActionType.SET_TEMPERATURE
             norm.contains("ATTACH") || norm.contains("SHEET") -> InboxActionType.ATTACH_PERMANENT_SHEET
             norm.contains("FACT") || norm.contains("NOTE") || norm.contains("RESULT") -> InboxActionType.ADD_FACT
+            else -> null
+        }
+    }
+
+    private fun parseMemoryCategory(
+        raw: String?,
+        factKind: SubjectFactKind,
+        infoCategory: io.github.deedtm.omniterm.domain.model.StudyInfoCategory,
+    ): MemoryCategory? {
+        val norm = raw.orEmpty().trim().uppercase()
+        return when {
+            norm.contains("RESULT") || norm.contains("OVERRIDE") -> MemoryCategory.RESULT_OVERRIDE
+            norm.contains("RULE") -> MemoryCategory.COURSE_RULE
+            norm.contains("REF") || norm.contains("LINK") || norm.contains("MAT") -> MemoryCategory.REFERENCE
+            norm.contains("STATUS") || norm.contains("LIVE") -> MemoryCategory.LIVE_STATUS
+            factKind == SubjectFactKind.ONE_OFF_RESULT -> MemoryCategory.RESULT_OVERRIDE
+            infoCategory == io.github.deedtm.omniterm.domain.model.StudyInfoCategory.LINK ||
+                infoCategory == io.github.deedtm.omniterm.domain.model.StudyInfoCategory.MATERIAL ->
+                MemoryCategory.REFERENCE
+            else -> MemoryCategory.LIVE_STATUS
+        }
+    }
+
+    private fun parseLifecycleStatus(raw: String?): CourseLifecycleStatus? {
+        val norm = raw.orEmpty().trim().uppercase()
+        return when {
+            norm.contains("COMPLET") || norm.contains("DONE") || norm.contains("СДАН") -> CourseLifecycleStatus.COMPLETED
+            norm.contains("RELAX") || norm.contains("CHILL") || norm.contains("СПОК") -> CourseLifecycleStatus.RELAXED
+            norm.contains("ACTIVE") || norm.contains("ИД") -> CourseLifecycleStatus.ACTIVE
             else -> null
         }
     }

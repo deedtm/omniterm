@@ -12,10 +12,14 @@ import io.github.deedtm.omniterm.domain.model.CanonicalMaterialIndex
 import io.github.deedtm.omniterm.domain.model.CanonicalSubjectState
 import io.github.deedtm.omniterm.domain.model.CourseBlueprint
 import io.github.deedtm.omniterm.domain.model.CourseImportance
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.CourseWidgetConfig
 import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
+import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.MetricHistoryPoint
 import io.github.deedtm.omniterm.domain.model.MetricPaceForecast
 import io.github.deedtm.omniterm.domain.model.ProviderType
@@ -24,16 +28,17 @@ import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
 import io.github.deedtm.omniterm.domain.model.Subject
-import io.github.deedtm.omniterm.domain.model.SubjectFact
-import io.github.deedtm.omniterm.domain.model.SubjectFactKind
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 import io.github.deedtm.omniterm.domain.model.TaskKind
 import io.github.deedtm.omniterm.domain.model.TaskStatus
 import io.github.deedtm.omniterm.domain.model.TelegramChatStream
 import io.github.deedtm.omniterm.domain.repository.AiJobTracker
+import io.github.deedtm.omniterm.domain.repository.AnalyticsRepository
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
+import io.github.deedtm.omniterm.domain.repository.SubjectMemoryRepository
 import io.github.deedtm.omniterm.domain.repository.SubjectRepository
 import io.github.deedtm.omniterm.domain.repository.TelegramRepository
 import io.github.deedtm.omniterm.domain.usecase.AttachLocalDocumentUseCase
@@ -48,7 +53,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
@@ -61,6 +69,9 @@ data class SubjectDetailUiState(
     val materials: List<CanonicalMaterialIndex> = emptyList(),
     val checklist: List<StudyChecklistItem> = emptyList(),
     val metrics: List<SubjectMetric> = emptyList(),
+    val memories: List<SubjectMemoryEntry> = emptyList(),
+    val gradeHistoryBySourceId: Map<String, List<GradeHistoryPoint>> = emptyMap(),
+    val groupRostersBySourceId: Map<String, GroupRosterSnapshot> = emptyMap(),
     val metricForecasts: Map<String, MetricPaceForecast> = emptyMap(),
     val availableColumnsBySourceId: Map<String, List<String>> = emptyMap(),
     val effectiveBlueprint: CourseBlueprint = CourseBlueprint(),
@@ -78,6 +89,8 @@ class SubjectDetailViewModel(
     private val subjectId: String,
     private val subjectRepository: SubjectRepository,
     private val sourceRepository: SourceRepository,
+    private val subjectMemoryRepository: SubjectMemoryRepository,
+    analyticsRepository: AnalyticsRepository,
     profileRepository: ProfileRepository,
     private val priorityEngine: DeterministicPriorityEngine,
     private val syncSource: SyncSourceUseCase,
@@ -91,9 +104,19 @@ class SubjectDetailViewModel(
 ) : ViewModel() {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val isBusy = MutableStateFlow(false)
-    private val _events = MutableSharedFlow<String>()
+    private val activeOps = MutableStateFlow(0)
+    private val isBusy = activeOps.map { it > 0 }
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private suspend inline fun <T> withBusy(block: () -> T): T {
+        activeOps.update { it + 1 }
+        return try {
+            block()
+        } finally {
+            activeOps.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
 
     private val primaryFlow = combine(
         subjectRepository.observeSubject(subjectId),
@@ -122,13 +145,25 @@ class SubjectDetailViewModel(
         streams to cfg.chatSubjectBindings
     }
 
+    private val insightsFlow = combine(
+        subjectMemoryRepository.observeBySubject(subjectId),
+        analyticsRepository.observeGradeHistory(subjectId),
+        analyticsRepository.observeGroupRosters(subjectId),
+    ) { mems, history, rosters ->
+        Triple(
+            mems.filter { it.status == MemoryStatus.ACTIVE },
+            history.groupBy { it.sourceId },
+            rosters.associateBy { it.sourceId },
+        )
+    }
+
     val uiState: StateFlow<SubjectDetailUiState> = combine(
         primaryFlow,
         secondaryFlow,
-        aiJobTracker.state,
-        llmSettingsRepository.observeConfig(),
+        insightsFlow,
+        combine(aiJobTracker.state, llmSettingsRepository.observeConfig()) { job, llm -> job to llm },
         telegramFlow,
-    ) { p, s, aiJob, llmCfg, (tgStreams, tgBindings) ->
+    ) { p, s, (memories, historyBySrc, rostersBySrc), (aiJob, llmCfg), (tgStreams, tgBindings) ->
         val todayEpochDay = LocalDate.now().toEpochDay()
         val metricIds = s.metrics.map { it.id }.toSet()
         val subjHistory = s.allHistory.filter { it.metricId in metricIds }
@@ -177,6 +212,9 @@ class SubjectDetailViewModel(
             materials = p.materials,
             checklist = cleanTasks,
             metrics = s.metrics,
+            memories = memories,
+            gradeHistoryBySourceId = historyBySrc,
+            groupRostersBySourceId = rostersBySrc,
             metricForecasts = forecasts,
             availableColumnsBySourceId = p.grades.associate { it.sourceId to it.availableColumnHeaders },
             effectiveBlueprint = blueprint,
@@ -212,9 +250,9 @@ class SubjectDetailViewModel(
         submissionDays: List<Int>,
         iconKey: String? = uiState.value.subject?.rules?.iconKey,
     ) {
-        val subj = uiState.value.subject ?: return
         if (name.isBlank()) return
         viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
             val resolvedTarget = if (assessmentFormat == AssessmentFormat.PASS_FAIL) {
                 "Зачёт"
             } else {
@@ -233,7 +271,7 @@ class SubjectDetailViewModel(
                     ),
                 ),
             )
-            _events.emit("Предмет обновлён")
+            _events.tryEmit("Предмет обновлён")
         }
     }
 
@@ -274,42 +312,42 @@ class SubjectDetailViewModel(
     }
 
     fun setManualTemperature(temperature: CourseTemperature?) {
-        val subj = uiState.value.subject ?: return
         viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
             subjectRepository.upsertSubject(
                 subj.copy(rules = subj.rules.copy(manualTemperature = temperature)),
             )
             val label = temperature?.labelRu ?: "Авто (ИИ)"
-            _events.emit("Статус курса: $label")
+            _events.tryEmit("Статус курса: $label")
         }
     }
 
-    fun addManualFact(title: String, summary: String, kind: SubjectFactKind) {
-        val subj = uiState.value.subject ?: return
-        if (title.isBlank()) return
+    fun setLifecycleStatus(status: CourseLifecycleStatus) {
         viewModelScope.launch {
-            val fact = SubjectFact(
-                id = UUID.randomUUID().toString(),
-                kind = kind,
-                title = title.trim().take(80),
-                summary = summary.trim().take(240),
-                createdAtEpochMs = System.currentTimeMillis(),
-            )
-            val updated = (listOf(fact) + subj.rules.activeFacts).take(30)
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
             subjectRepository.upsertSubject(
-                subj.copy(rules = subj.rules.copy(activeFacts = updated)),
+                subj.copy(rules = subj.rules.copy(lifecycleStatus = status)),
             )
-            _events.emit("Факт добавлен")
+            _events.tryEmit("Статус курса: ${status.labelRu}")
         }
     }
 
-    fun resolveOrDeleteFact(factId: String) {
-        val subj = uiState.value.subject ?: return
+    fun resolveMemory(memoryId: String) {
         viewModelScope.launch {
-            val remaining = subj.rules.activeFacts.filterNot { it.id == factId }
-            subjectRepository.upsertSubject(
-                subj.copy(rules = subj.rules.copy(activeFacts = remaining)),
-            )
+            subjectMemoryRepository.updateStatus(memoryId, MemoryStatus.RESOLVED, null)
+            _events.emit("Заметка закрыта")
+        }
+    }
+
+    fun toggleMemoryPinned(entry: SubjectMemoryEntry) {
+        viewModelScope.launch {
+            subjectMemoryRepository.togglePinned(entry.id, !entry.pinned)
+        }
+    }
+
+    fun deleteMemory(memoryId: String) {
+        viewModelScope.launch {
+            subjectMemoryRepository.delete(memoryId)
         }
     }
 
@@ -319,8 +357,8 @@ class SubjectDetailViewModel(
         freeformNotes: String,
         silent: Boolean = false,
     ) {
-        val subj = uiState.value.subject ?: return
         viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
             val resolvedTarget = if (assessmentFormat == AssessmentFormat.PASS_FAIL) {
                 "Зачёт"
             } else if (subj.targetGrade.contains("зач", ignoreCase = true)) {
@@ -339,7 +377,7 @@ class SubjectDetailViewModel(
                     ),
                 ),
             )
-            if (!silent) _events.emit("Правила сохранены")
+            if (!silent) _events.tryEmit("Правила сохранены")
         }
     }
 
@@ -382,9 +420,11 @@ class SubjectDetailViewModel(
 
     fun adjustMetricManual(metric: SubjectMetric, delta: Double) {
         viewModelScope.launch {
+            val latest = subjectRepository.observeMetrics(subjectId).first()
+                .firstOrNull { it.id == metric.id } ?: metric
             subjectRepository.upsertMetric(
-                metric.copy(
-                    manualAdjustment = metric.manualAdjustment + delta,
+                latest.copy(
+                    manualAdjustment = latest.manualAdjustment + delta,
                     updatedAtEpochMs = System.currentTimeMillis(),
                 ),
             )
@@ -427,24 +467,20 @@ class SubjectDetailViewModel(
 
     fun attachLocalFile(uriString: String, displayName: String) {
         viewModelScope.launch {
-            isBusy.value = true
-            val res = attachLocalDocument(subjectId, uriString, displayName)
-            isBusy.value = false
+            val res = withBusy { attachLocalDocument(subjectId, uriString, displayName) }
             when (res) {
-                is AppResult.Success -> _events.emit("Файл добавлен: ${res.value.title}")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("Файл добавлен: ${res.value.title}")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }
 
     fun syncOneSource(sourceId: String) {
         viewModelScope.launch {
-            isBusy.value = true
-            val res = syncSource(sourceId, allowLlmNormalization = false)
-            isBusy.value = false
+            val res = withBusy { syncSource(sourceId, allowLlmNormalization = false) }
             when (res) {
-                is AppResult.Success -> _events.emit("Обновлено: ${res.value.title}")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("Обновлено: ${res.value.title}")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }
@@ -463,32 +499,30 @@ class SubjectDetailViewModel(
     ) {
         val active = aiJobTracker.state.value as? AiJobState.Running
         if (active != null) {
-            viewModelScope.launch { _events.emit("ИИ сейчас занят: ${active.label}") }
+            _events.tryEmit("ИИ сейчас занят: ${active.label}")
             return
         }
         viewModelScope.launch {
-            isBusy.value = true
-            val res = inferSheetSchemaWithAi(
-                sourceId = sourceId,
-                overrideProvider = overrideProvider,
-                overrideModelId = overrideModelId,
-            )
-            isBusy.value = false
+            val res = withBusy {
+                inferSheetSchemaWithAi(
+                    sourceId = sourceId,
+                    overrideProvider = overrideProvider,
+                    overrideModelId = overrideModelId,
+                )
+            }
             when (res) {
-                is AppResult.Success -> _events.emit("Колонки распознаны")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("Колонки распознаны")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }
 
     fun saveManualSchemaMapping(sourceId: String, mapping: SheetSchemaMapping) {
         viewModelScope.launch {
-            isBusy.value = true
-            val res = sourceRepository.applyManualSheetMapping(sourceId, mapping)
-            isBusy.value = false
+            val res = withBusy { sourceRepository.applyManualSheetMapping(sourceId, mapping) }
             when (res) {
-                is AppResult.Success -> _events.emit("Настройки колонок применены")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("Настройки колонок применены")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }
@@ -500,20 +534,20 @@ class SubjectDetailViewModel(
     ) {
         val active = aiJobTracker.state.value as? AiJobState.Running
         if (active != null) {
-            viewModelScope.launch { _events.emit("ИИ сейчас занят: ${active.label}") }
+            _events.tryEmit("ИИ сейчас занят: ${active.label}")
             return
         }
         viewModelScope.launch {
-            isBusy.value = true
-            val res = normalizeMaterialWithAi(
-                sourceId = sourceId,
-                overrideProvider = overrideProvider,
-                overrideModelId = overrideModelId,
-            )
-            isBusy.value = false
+            val res = withBusy {
+                normalizeMaterialWithAi(
+                    sourceId = sourceId,
+                    overrideProvider = overrideProvider,
+                    overrideModelId = overrideModelId,
+                )
+            }
             when (res) {
-                is AppResult.Success -> _events.emit("Сводка обновлена")
-                is AppResult.Failure -> _events.emit(res.error.message)
+                is AppResult.Success -> _events.tryEmit("Сводка обновлена")
+                is AppResult.Failure -> _events.tryEmit(res.error.message)
             }
         }
     }

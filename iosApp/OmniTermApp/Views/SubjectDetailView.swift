@@ -9,15 +9,23 @@ struct SubjectDetailView: View {
     @Environment(AppStore.self) private var store
     let subject: Subject
 
+    @State private var selectedSegment: Int = 0
     @State private var sources: [DataSource] = []
     @State private var checklist: [StudyChecklistItem] = []
     @State private var gradeSummaries: [CanonicalGradeSummary] = []
+    @State private var memories: [SubjectMemoryEntry] = []
+    @State private var gradeHistory: [GradeHistoryPoint] = []
+    @State private var groupRosters: [GroupRosterSnapshot] = []
 
+    @State private var expandMemories = false
+    @State private var expandRules = false
     @State private var showEditSheet = false
     @State private var showAddSourceSheet = false
     @State private var showAddTaskSheet = false
     @State private var showFileImporter = false
+    @State private var selectedRosterItem: IdentifiableRoster? = nil
     @State private var isSyncing = false
+    @State private var isCompilingBlueprint = false
 
     private var liveSubject: Subject {
         store.dashboard.subjects.first(where: { $0.id == subject.id }) ?? subject
@@ -29,234 +37,31 @@ struct SubjectDetailView: View {
 
     var body: some View {
         List {
-            // Overview & Manual Temperature
             Section {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(liveSubject.displayTargetLabel)
-                            .font(.subheadline.weight(.semibold))
-                        if let exam = liveSubject.examEpochDay {
-                            Text("Экзамен: \(OmniDateFormat.formatFullRu(epochDay: exam.int64Value))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    if let status = liveStatus {
-                        TemperatureBadge(temperature: status.temperature)
-                    }
+                Picker("Раздел", selection: $selectedSegment) {
+                    Text("Обзор").tag(0)
+                    Text("Источники").tag(1)
                 }
-
-                Menu {
-                    Button("Авто (по данным и ИИ)") {
-                        Task { await setTemperature(nil) }
-                    }
-                    Divider()
-                    ForEach([CourseTemperature.burning, .attention, .calm], id: \.self) { temp in
-                        Button(temp.labelRu) {
-                            Task { await setTemperature(temp) }
-                        }
-                    }
-                } label: {
-                    Label("Изменить статус курса", systemImage: "thermometer.medium")
-                }
-
-                if let bp = liveSubject.rules.blueprint, !bp.gradingSummary.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Паспорт курса")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(bp.gradingSummary)
-                            .font(.subheadline)
-                    }
-                }
-
-                Button {
-                    Task {
-                        await store.runAction {
-                            try await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
-                        }
-                    }
-                } label: {
-                    Label("Собрать паспорт курса через ИИ", systemImage: "sparkles")
-                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
 
-            // Grades
-            if !gradeSummaries.isEmpty {
-                Section("Успеваемость и таблицы") {
-                    ForEach(gradeSummaries, id: \.sourceId) { grade in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(grade.sourceTitle)
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                if let score = grade.studentScore {
-                                    let maxStr = grade.maxScore.map { " / \(String(format: "%.0f", $0.doubleValue))" } ?? ""
-                                    Text("\(String(format: "%.1f", score.doubleValue))\(maxStr)")
-                                        .font(.headline.monospacedDigit())
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            HStack(spacing: 12) {
-                                if !grade.gradeLabel.isEmpty {
-                                    Text("Оценка: \(grade.gradeLabel)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let med = grade.groupMedian {
-                                    Text("Медиана гр.: \(String(format: "%.1f", med.doubleValue))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-
-            // Active Facts from Inbox
-            let activeFacts = liveSubject.rules.activeFacts.filter { !$0.resolved }
-            if !activeFacts.isEmpty {
-                Section("Вбросы и факты (высший приоритет)") {
-                    ForEach(activeFacts, id: \.id) { fact in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(fact.kind.labelRu)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                Spacer()
-                                Button("Закрыть") {
-                                    Task {
-                                        await store.runAction {
-                                            try await store.bridge.resolveSubjectFact(subjectId: liveSubject.id, factId: fact.id)
-                                        }
-                                    }
-                                }
-                                .font(.caption)
-                            }
-                            Text(fact.title)
-                                .font(.subheadline.weight(.medium))
-                            if !fact.summary.isEmpty {
-                                Text(fact.summary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Checklist / Deadlines
-            Section {
-                if checklist.isEmpty {
-                    Text("Задач и дедлайнов пока нет")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(checklist, id: \.id) { item in
-                        HStack(spacing: 10) {
-                            Button {
-                                Task {
-                                    await store.runAction { try await store.bridge.toggleChecklistDone(itemId: item.id) }
-                                }
-                            } label: {
-                                Image(systemName: item.status == .done ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(item.status == .done ? .green : .secondary)
-                            }
-                            .buttonStyle(.plain)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
-                                    .strikethrough(item.status == .done)
-                                    .foregroundStyle(item.status == .done ? .secondary : .primary)
-                                if let due = item.dueEpochDay {
-                                    Text("До \(OmniDateFormat.formatFullRu(epochDay: due.int64Value))")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                Task {
-                                    await store.runAction { try await store.bridge.deleteChecklistItem(itemId: item.id) }
-                                }
-                            } label: {
-                                Label("Удалить", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-                Button {
-                    showAddTaskSheet = true
-                } label: {
-                    Label("Добавить дедлайн / задачу", systemImage: "plus.circle")
-                }
-            } header: {
-                Text("Задачи и дедлайны")
-            }
-
-            // Sources
-            Section {
-                if sources.isEmpty {
-                    Text("Подключите Google Таблицу, сайт курса, Git-репозиторий или PDF/DOCX файл.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(sources, id: \.id) { src in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(src.title)
-                                    .font(.subheadline.weight(.medium))
-                                Spacer()
-                                Text(src.type.labelRu)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let err = src.lastError, !err.isEmpty {
-                                Text(err)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                                    .lineLimit(2)
-                            }
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                Task {
-                                    await store.runAction { try await store.bridge.deleteSource(sourceId: src.id) }
-                                }
-                            } label: {
-                                Label("Удалить", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-                Button {
-                    showAddSourceSheet = true
-                } label: {
-                    Label("Подключить ссылку / таблицу", systemImage: "link.badge.plus")
-                }
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Label("Прикрепить PDF / DOCX / TXT", systemImage: "doc.badge.plus")
-                }
-            } header: {
-                Text("Источники")
+            if selectedSegment == 0 {
+                overviewSections
+            } else {
+                sourcesSections
             }
         }
         .listStyle(.insetGrouped)
+        .contentMargins(.bottom, 88, for: .scrollContent)
         .navigationTitle(liveSubject.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
+                    guard !isSyncing else { return }
+                    isSyncing = true
                     Task { await syncThisSubject() }
                 } label: {
                     if isSyncing {
@@ -289,6 +94,21 @@ struct SubjectDetailView: View {
                 gradeSummaries = list
             }
         }
+        .task(id: subject.id) {
+            for await list in store.bridge.observeSubjectMemories(subjectId: subject.id) {
+                memories = list.filter { $0.status == .active }
+            }
+        }
+        .task(id: subject.id) {
+            for await list in store.bridge.observeGradeHistory(subjectId: subject.id) {
+                gradeHistory = list
+            }
+        }
+        .task(id: subject.id) {
+            for await list in store.bridge.observeGroupRosters(subjectId: subject.id) {
+                groupRosters = list
+            }
+        }
         .sheet(isPresented: $showEditSheet) {
             SubjectEditorSheet(existing: liveSubject)
         }
@@ -297,6 +117,9 @@ struct SubjectDetailView: View {
         }
         .sheet(isPresented: $showAddTaskSheet) {
             AddTaskSheet(subjectId: liveSubject.id)
+        }
+        .sheet(item: $selectedRosterItem) { wrapper in
+            GroupPerformanceView(roster: wrapper.roster)
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -322,8 +145,300 @@ struct SubjectDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var overviewSections: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(liveSubject.displayTargetLabel)
+                        .font(.subheadline.weight(.semibold))
+                    if let exam = liveSubject.examEpochDay {
+                        Text("Экзамен: \(OmniDateFormat.formatFullRu(epochDay: exam.int64Value))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let status = liveStatus {
+                    TemperatureBadge(temperature: status.temperature)
+                }
+            }
+
+            Menu {
+                ForEach([CourseLifecycleStatus.active, .relaxed, .completed], id: \.self) { lc in
+                    Button(lc.labelRu) {
+                        Task {
+                            await store.runAction {
+                                try await store.bridge.setCourseLifecycleStatus(
+                                    subjectId: liveSubject.id,
+                                    status: lc,
+                                    finalResultLabel: ""
+                                )
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("Режим курса: \(liveSubject.rules.lifecycleStatus.labelRu)", systemImage: "flag")
+            }
+
+            if liveSubject.rules.lifecycleStatus != .completed {
+                Menu {
+                    Button("Авто (по данным и ИИ)") {
+                        Task { await setTemperature(nil) }
+                    }
+                    Divider()
+                    ForEach([CourseTemperature.calm, .attention, .burning], id: \.self) { temp in
+                        Button(temp.labelRu) {
+                            Task { await setTemperature(temp) }
+                        }
+                    }
+                } label: {
+                    Label("Статус срочности", systemImage: "thermometer.medium")
+                }
+            }
+
+            Button {
+                guard !isCompilingBlueprint else { return }
+                isCompilingBlueprint = true
+                Task {
+                    defer { isCompilingBlueprint = false }
+                    await store.runAction {
+                        try await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
+                    }
+                }
+            } label: {
+                if isCompilingBlueprint {
+                    Label("Собираем паспорт курса...", systemImage: "sparkles")
+                } else {
+                    Label("Собрать паспорт курса через ИИ", systemImage: "sparkles")
+                }
+            }
+            .disabled(isCompilingBlueprint)
+        }
+
+        if !gradeSummaries.isEmpty {
+            Section("Успеваемость") {
+                ForEach(gradeSummaries, id: \.sourceId) { grade in
+                    let roster = groupRosters.first(where: { $0.sourceId == grade.sourceId })
+                    let history = gradeHistory.filter { $0.sourceId == grade.sourceId }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(grade.sourceTitle)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if let score = grade.studentScore {
+                                let maxStr = grade.maxScore.map { " / \(String(format: "%.0f", $0.doubleValue))" } ?? ""
+                                Text("\(String(format: "%.1f", score.doubleValue))\(maxStr)")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        HStack(spacing: 12) {
+                            if !grade.gradeLabel.isEmpty {
+                                Text(grade.gradeLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let med = grade.groupMedian {
+                                Text("Медиана: \(String(format: "%.1f", med.doubleValue))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let roster, !roster.peers.isEmpty {
+                                Button {
+                                    selectedRosterItem = IdentifiableRoster(roster: roster)
+                                } label: {
+                                    let rankStr = roster.currentUserRank.map { "#\($0.intValue)/\(roster.rankedCount)" } ?? "\(roster.peers.count)"
+                                    Label("Группа \(rankStr)", systemImage: "person.3")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        ScoreHistoryChartView(points: history)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+
+        Section {
+            if checklist.isEmpty {
+                Text("Задач и дедлайнов пока нет")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(checklist, id: \.id) { item in
+                    HStack(spacing: 10) {
+                        Button {
+                            Task {
+                                await store.runAction { try await store.bridge.toggleChecklistDone(itemId: item.id) }
+                            }
+                        } label: {
+                            Image(systemName: item.status == .done ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(item.status == .done ? OmniCalmPalette.calm : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .strikethrough(item.status == .done)
+                                .foregroundStyle(item.status == .done ? .secondary : .primary)
+                            if let due = item.dueEpochDay {
+                                Text("До \(OmniDateFormat.formatFullRu(epochDay: due.int64Value))")
+                                    .font(.caption)
+                                    .foregroundStyle(item.hasLatePenalty ? OmniCalmPalette.urgent : OmniCalmPalette.soon)
+                            }
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            Task {
+                                await store.runAction { try await store.bridge.deleteChecklistItem(itemId: item.id) }
+                            }
+                        } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            Button {
+                showAddTaskSheet = true
+            } label: {
+                Label("Добавить задачу", systemImage: "plus.circle")
+            }
+        } header: {
+            Text("Задачи и дедлайны")
+        }
+
+        if !memories.isEmpty {
+            Section {
+                DisclosureGroup("Заметки и контекст (\(memories.count))", isExpanded: $expandMemories) {
+                    ForEach(memories, id: \.id) { mem in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(mem.category.labelRu)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Spacer()
+                                Button("Закрыть") {
+                                    Task {
+                                        await store.runAction {
+                                            try await store.bridge.resolveMemory(memoryId: mem.id)
+                                        }
+                                    }
+                                }
+                                .font(.caption)
+                                .buttonStyle(.borderless)
+                            }
+                            Text(mem.title)
+                                .font(.subheadline.weight(.medium))
+                            if !mem.detail.isEmpty {
+                                Text(mem.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                Task {
+                                    await store.runAction { try await store.bridge.deleteMemory(memoryId: mem.id) }
+                                }
+                            } label: {
+                                Label("Удалить", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Section {
+            DisclosureGroup("Правила курса", isExpanded: $expandRules) {
+                if let bp = liveSubject.rules.blueprint, !bp.gradingSummary.isEmpty {
+                    Text(bp.gradingSummary)
+                        .font(.subheadline)
+                }
+                if !liveSubject.rules.freeformNotes.isEmpty {
+                    Text(liveSubject.rules.freeformNotes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Изменить правила") {
+                    showEditSheet = true
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sourcesSections: some View {
+        Section {
+            if sources.isEmpty {
+                Text("Подключите Google Таблицу, сайт курса, Git-репозиторий или PDF/DOCX файл.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(sources, id: \.id) { src in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(src.title)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(syncStatusRu(src.syncStatus))
+                                .font(.caption2)
+                                .foregroundStyle(src.syncStatus == .error ? OmniCalmPalette.urgent : .secondary)
+                        }
+                        Text(src.type.labelRu)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if let err = src.lastError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(OmniCalmPalette.urgent)
+                                .lineLimit(2)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            Task {
+                                await store.runAction { try await store.bridge.deleteSource(sourceId: src.id) }
+                            }
+                        } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            Button {
+                showAddSourceSheet = true
+            } label: {
+                Label("Подключить ссылку / таблицу", systemImage: "link.badge.plus")
+            }
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("Прикрепить PDF / DOCX / TXT", systemImage: "doc.badge.plus")
+            }
+        } header: {
+            Text("Подключённые источники")
+        }
+    }
+
+    private func syncStatusRu(_ status: SyncStatus) -> String {
+        switch status {
+        case .neverSynced: return "Не обновлялся"
+        case .syncing: return "Обновляется..."
+        case .synced: return "Обновлён"
+        case .needsSchemaReview: return "Проверка колонок"
+        case .error: return "Ошибка"
+        }
+    }
+
     private func syncThisSubject() async {
-        isSyncing = true
         defer { isSyncing = false }
         await store.runAction { try await store.bridge.syncSubjectSources(subjectId: liveSubject.id) }
     }
@@ -370,8 +485,9 @@ private struct AddSourceSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Добавить") {
+                        guard !isSaving else { return }
+                        isSaving = true
                         Task {
-                            isSaving = true
                             defer { isSaving = false }
                             let res = await store.runAction {
                                 try await store.bridge.addWebOrSheetSource(
@@ -401,6 +517,7 @@ private struct AddTaskSheet: View {
     @State private var kind: TaskKind = .homework
     @State private var hasDueDate: Bool = true
     @State private var dueDate: Date = Date().addingTimeInterval(3 * 86_400)
+    @State private var isSaving: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -424,7 +541,10 @@ private struct AddTaskSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Добавить") {
+                        guard !isSaving else { return }
+                        isSaving = true
                         Task {
+                            defer { isSaving = false }
                             let epoch: KotlinLong? = hasDueDate ? KotlinLong(value: OmniDateFormat.epochDayFromDate(dueDate)) : nil
                             let res = await store.runAction {
                                 try await store.bridge.addChecklistItem(
@@ -437,9 +557,14 @@ private struct AddTaskSheet: View {
                             if res.ok { dismiss() }
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || isSaving)
                 }
             }
         }
     }
+}
+
+private struct IdentifiableRoster: Identifiable {
+    let roster: GroupRosterSnapshot
+    var id: String { roster.sourceId }
 }

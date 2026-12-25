@@ -67,11 +67,11 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode Project
+      - name: Generate Xcode Project (Full with Extensions)
         working-directory: iosApp
-        run: xcodegen generate
+        run: xcodegen generate --spec project.yml
 
-      - name: Build Unsigned iOS App (.app)
+      - name: Build Unsigned Full iOS App (.app + Extensions)
         working-directory: iosApp
         run: |
           xcodebuild \
@@ -82,19 +82,61 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos-full" \
             build
 
-      - name: Package Unsigned IPA
+      - name: Package & Verify Full Unsigned IPA
         working-directory: iosApp
         run: |
-          mkdir -p build/ipa/Payload
-          cp -R build/Release-iphoneos/OmniTerm.app build/ipa/Payload/
-          (cd build/ipa && zip -qry ../OmniTerm-ci-unsigned.ipa Payload)
-          unzip -l build/OmniTerm-ci-unsigned.ipa | head -n 40
+          set -euo pipefail
+          rm -rf build/ipa-full
+          mkdir -p build/ipa-full/Payload
+          cp -R build/Release-iphoneos-full/OmniTerm.app build/ipa-full/Payload/
+          test -d build/ipa-full/Payload/OmniTerm.app/PlugIns/OmniTermWidget.appex
+          test -d build/ipa-full/Payload/OmniTerm.app/PlugIns/OmniTermShare.appex
+          if find build/ipa-full/Payload/OmniTerm.app/PlugIns -iname '*OmniTermShared*' | grep -q .; then
+            echo "ERROR: OmniTermShared must not be embedded in app extensions!"
+            exit 1
+          fi
+          (cd build/ipa-full && zip -qry ../OmniTerm-ci-unsigned.ipa Payload)
+          unzip -l build/OmniTerm-ci-unsigned.ipa | head -n 50
 
-      - name: Upload Unsigned IPA Artifact
+      - name: Generate Xcode Project (Sideload Lite - 1 App ID)
+        working-directory: iosApp
+        run: xcodegen generate --spec project-lite.yml
+
+      - name: Build Unsigned Lite iOS App (.app)
+        working-directory: iosApp
+        run: |
+          xcodebuild \
+            -project OmniTermLite.xcodeproj \
+            -scheme OmniTerm \
+            -sdk iphoneos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos-lite" \
+            build
+
+      - name: Package & Verify Lite Unsigned IPA
+        working-directory: iosApp
+        run: |
+          set -euo pipefail
+          rm -rf build/ipa-lite
+          mkdir -p build/ipa-lite/Payload
+          cp -R build/Release-iphoneos-lite/OmniTerm.app build/ipa-lite/Payload/
+          if [ -d build/ipa-lite/Payload/OmniTerm.app/PlugIns ]; then
+            echo "ERROR: Sideload Lite IPA must not contain PlugIns/!"
+            exit 1
+          fi
+          (cd build/ipa-lite && zip -qry ../OmniTerm-ci-sideload-lite.ipa Payload)
+          unzip -l build/OmniTerm-ci-sideload-lite.ipa | head -n 40
+
+      - name: Upload Unsigned IPA Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: omniterm-ios-ipa
-          path: iosApp/build/OmniTerm-ci-unsigned.ipa
+          path: |
+            iosApp/build/OmniTerm-ci-unsigned.ipa
+            iosApp/build/OmniTerm-ci-sideload-lite.ipa

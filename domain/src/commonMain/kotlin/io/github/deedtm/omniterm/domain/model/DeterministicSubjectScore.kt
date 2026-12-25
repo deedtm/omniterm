@@ -4,10 +4,11 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class SubjectHealth(val labelRu: String) {
-    CRITICAL("Критично"),
-    BEHIND("Отставание"),
+    CRITICAL("Срочно"),
+    BEHIND("Скоро"),
     ON_TRACK("В темпе"),
     AHEAD("Опережение"),
+    COMPLETED("Сдан"),
 }
 
 /**

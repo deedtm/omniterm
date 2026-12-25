@@ -17,6 +17,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.withContext
@@ -170,14 +172,15 @@ class OpenAiCompatibleLlmProvider(
         if (apiKey.isBlank()) {
             return@withContext ProviderBalanceState.MissingKey
         }
-        val base = normalizedBaseUrl()
-        val lowBase = base.lowercase()
+        val base = validatedBaseUrlOrNull()
+            ?: return@withContext ProviderBalanceState.Unsupported("Недопустимый URL сервера")
+        val host = runCatching { Url(base).host.lowercase() }.getOrDefault("")
         val now = io.github.deedtm.omniterm.core.time.DateTimeUtils.currentEpochMillis()
         try {
             when {
-                lowBase.contains("deepseek.com") -> fetchDeepSeekBalance(base, apiKey, now)
-                lowBase.contains("moonshot.") -> fetchMoonshotBalance(base, apiKey, now)
-                lowBase.contains("openrouter.ai") -> fetchOpenRouterBalance(base, apiKey, now)
+                hostMatchesDomain(host, "deepseek.com") -> fetchDeepSeekBalance(base, apiKey, now)
+                hostMatchesDomain(host, "moonshot.ai") || hostMatchesDomain(host, "moonshot.cn") -> fetchMoonshotBalance(base, apiKey, now)
+                hostMatchesDomain(host, "openrouter.ai") -> fetchOpenRouterBalance(base, apiKey, now)
                 else -> ProviderBalanceState.Unsupported("Сервер не отдаёт баланс по API")
             }
         } catch (ex: Exception) {
@@ -241,7 +244,8 @@ class OpenAiCompatibleLlmProvider(
         if (!parsed.status || data == null || data.availableBalance == null) {
             return ProviderBalanceState.Error("Ответ ${parsed.code}")
         }
-        val currency = if (baseUrl.lowercase().contains("moonshot.cn")) "CNY" else "USD"
+        val host = runCatching { Url(baseUrl).host.lowercase() }.getOrDefault("")
+        val currency = if (hostMatchesDomain(host, "moonshot.cn")) "CNY" else "USD"
         val avail = data.availableBalance
         val voucher = data.voucherBalance ?: 0.0
         val cash = data.cashBalance ?: avail
@@ -327,7 +331,8 @@ class OpenAiCompatibleLlmProvider(
         if (apiKey.isBlank()) {
             return@withContext AppResult.Failure(AppError.AuthInvalid(providerDisplayName))
         }
-        val baseUrl = normalizedBaseUrl()
+        val baseUrl = validatedBaseUrlOrNull()
+            ?: return@withContext AppResult.Failure(AppError.Parse("Недопустимый URL сервера (разрешён HTTPS или локальный loopback)"))
         try {
             val response = httpClient.get("$baseUrl/models") {
                 header(HttpHeaders.Authorization, "Bearer $apiKey")
@@ -384,7 +389,8 @@ class OpenAiCompatibleLlmProvider(
             return@withContext AppResult.Failure(AppError.Parse("Не указана модель для $providerDisplayName"))
         }
 
-        val baseUrl = normalizedBaseUrl()
+        val baseUrl = validatedBaseUrlOrNull()
+            ?: return@withContext AppResult.Failure(AppError.Parse("Недопустимый URL сервера (разрешён HTTPS или локальный loopback)"))
         val url = "$baseUrl/chat/completions"
 
         fun buildUserContent(promptText: String, includeAudio: Boolean): JsonElement {
@@ -697,8 +703,9 @@ class OpenAiCompatibleLlmProvider(
             "m4a" -> "audio/mp4"
             else -> "application/octet-stream"
         }
+        val host = runCatching { Url(baseUrl).host.lowercase() }.getOrDefault("")
         val whisperModel = when {
-            baseUrl.contains("groq.com", ignoreCase = true) -> "whisper-large-v3-turbo"
+            hostMatchesDomain(host, "groq.com") -> "whisper-large-v3-turbo"
             else -> "whisper-1"
         }
         return runCatching {
@@ -711,8 +718,14 @@ class OpenAiCompatibleLlmProvider(
                         "file",
                         rawBytes,
                         Headers.build {
+                            val safeFileName = clip.fileName
+                                .substringAfterLast('/')
+                                .substringAfterLast('\\')
+                                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                .take(80)
+                                .ifBlank { "audio.ogg" }
                             append(HttpHeaders.ContentType, mime)
-                            append(HttpHeaders.ContentDisposition, "filename=\"${clip.fileName}\"")
+                            append(HttpHeaders.ContentDisposition, "filename=\"$safeFileName\"")
                         },
                     )
                 },
@@ -727,11 +740,27 @@ class OpenAiCompatibleLlmProvider(
 
     private fun extractJsonFromReasoning(reasoningText: String): String? {
         if (reasoningText.isBlank()) return null
-        val start = reasoningText.lastIndexOf('{')
-        if (start < 0) return null
-        val candidate = JsonExtractor.extractJsonObject(reasoningText.substring(reasoningText.indexOf('{')))
+        val firstBrace = reasoningText.indexOf('{')
+        if (firstBrace < 0) return null
+        val candidate = JsonExtractor.extractJsonObject(reasoningText.substring(firstBrace))
         return candidate.takeIf { it.startsWith("{") && it.endsWith("}") && it.length > 10 }
     }
 
-    private fun normalizedBaseUrl(): String = baseUrlProvider().trim().trimEnd('/')
+    private fun hostMatchesDomain(host: String, domain: String): Boolean {
+        val h = host.lowercase()
+        val d = domain.lowercase()
+        return h == d || h.endsWith(".$d")
+    }
+
+    private fun validatedBaseUrlOrNull(): String? {
+        val raw = baseUrlProvider().trim().trimEnd('/')
+        if (raw.isEmpty()) return null
+        val parsed = runCatching { Url(raw) }.getOrNull() ?: return null
+        val host = parsed.host.lowercase().trim('[', ']')
+        if (host.isEmpty()) return null
+        if (host.startsWith("169.254.") || host == "metadata.google.internal") return null
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        val schemeOk = parsed.protocol == URLProtocol.HTTPS || (parsed.protocol == URLProtocol.HTTP && isLoopback)
+        return if (schemeOk) raw else null
+    }
 }

@@ -37,6 +37,7 @@ data class CanonicalGradeSummary(
     val groupP75: Double? = null,
     val groupMax: Double? = null,
     val studentPercentile: Float? = null,
+    val studentRank: Int? = null,
     val deltaFromMedian: Double? = null,
     val scoreDeltaSinceLastSync: Double? = null,
     val graderComments: List<String> = emptyList(),
@@ -51,6 +52,7 @@ data class CanonicalGradeSummary(
     val overallColorScore: Float? = null,
     val overallColorText: String = "",
     val usesColorBasedGrading: Boolean = false,
+    val lastSyncedEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
 )
 
@@ -103,6 +105,7 @@ data class CanonicalSubjectState(
     val upcomingDeadlines: List<CanonicalDeadlineInfo> = emptyList(),
     val checklistSummary: CanonicalChecklistSummary = CanonicalChecklistSummary(),
     val materialSummaries: List<CanonicalMaterialIndex> = emptyList(),
+    val memoryEntries: List<SubjectMemoryEntry> = emptyList(),
     val rules: AcademicRules = AcademicRules(),
 ) {
     val effectiveAssessmentFormat: AssessmentFormat

@@ -7,6 +7,7 @@ import io.github.deedtm.omniterm.domain.model.AiStudyPlan
 import io.github.deedtm.omniterm.domain.model.BatchBlueprintCompileReport
 import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
 import io.github.deedtm.omniterm.domain.model.CanonicalMaterialIndex
+import io.github.deedtm.omniterm.domain.model.ChangeEventSource
 import io.github.deedtm.omniterm.domain.model.CourseBlueprint
 import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.DiagnosticLogEntry
@@ -64,7 +65,11 @@ interface SourceRepository {
     fun observeAllGradeSummaries(): Flow<List<CanonicalGradeSummary>>
     fun observeMaterialIndices(subjectId: String): Flow<List<CanonicalMaterialIndex>>
     fun observeAllMaterialIndices(): Flow<List<CanonicalMaterialIndex>>
-    suspend fun syncSource(sourceId: String, allowLlmNormalization: Boolean = false): AppResult<DataSource>
+    suspend fun syncSource(
+        sourceId: String,
+        allowLlmNormalization: Boolean = false,
+        allowAiSheetEvaluation: Boolean = true,
+    ): AppResult<DataSource>
     suspend fun inferSheetSchemaWithAi(
         sourceId: String,
         overrideProvider: ProviderType? = null,
@@ -92,7 +97,10 @@ interface SourceRepository {
         overrideModelId: String? = null,
         attachments: List<InboxAttachment> = emptyList(),
     ): AppResult<InboxParseResult>
-    suspend fun applyInboxProposals(proposals: List<InboxProposal>): AppResult<Int>
+    suspend fun applyInboxProposals(
+        proposals: List<InboxProposal>,
+        origin: ChangeEventSource = ChangeEventSource.INBOX_APPLY,
+    ): AppResult<Int>
     suspend fun importSubjectsFromSchedule(scheduleUrl: String, groupCode: String): AppResult<List<ImportedScheduleSubject>>
     suspend fun attachLocalDocument(
         subjectId: String,
@@ -113,6 +121,8 @@ interface PlanRepository {
         dossierHash: String,
         provider: ProviderType,
         modelId: String,
+        fallbackWeakSpots: List<String> = emptyList(),
+        fallbackStrongSpots: List<String> = emptyList(),
     ): AppResult<AiStudyPlan>
 }
 

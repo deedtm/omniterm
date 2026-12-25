@@ -12,8 +12,8 @@ settings:
     SWIFT_VERSION: "6.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.6.1"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.7.0"
+    CURRENT_PROJECT_VERSION: "8"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
 
 targets:
@@ -25,11 +25,21 @@ targets:
       - path: OmniTermApp
         excludes:
           - "**/*.md"
+          - "Resources/Info*.plist"
+      - path: OmniTermSharedSwift
     dependencies:
       - framework: ../shared/build/XCFrameworks/release/OmniTermShared.xcframework
         embed: false
+      - target: OmniTermWidget
+        embed: true
+      - target: OmniTermShare
+        embed: true
       - sdk: Security.framework
       - sdk: PDFKit.framework
+      - sdk: EventKit.framework
+      - sdk: EventKitUI.framework
+      - sdk: WidgetKit.framework
+      - sdk: Charts.framework
       - sdk: libc++.tbd
       - sdk: libz.tbd
       - sdk: libsqlite3.tbd
@@ -49,22 +59,107 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "OmniTerm использует микрофон для голосовой диктовки во «Вбросе»."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "OmniTerm распознаёт вашу речь для быстрого добавления дедлайнов, расписаний и заметок."
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "OmniTerm нужен доступ к фото, чтобы прикреплять скриншоты таблиц и расписаний во «Вброс»."
+        INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription: "OmniTerm добавляет дедлайны и экзамены в ваш календарь по вашему нажатию."
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.education"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-ObjC"
+    entitlements:
+      path: OmniTermApp/OmniTerm.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.github.deedtm.omniterm
     info:
       path: OmniTermApp/Resources/Info.plist
       properties:
         UILaunchScreen:
           UIColorName: LaunchBackground
         ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.deedtm.omniterm
+            CFBundleURLSchemes:
+              - omniterm
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Study Document
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+              - com.apple.ical.ics
+              - public.comma-separated-values-text
+              - public.plain-text
+              - org.openxmlformats.spreadsheetml.sheet
+              - org.openxmlformats.wordprocessingml.document
+
+  OmniTermWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: OmniTermWidget
+      - path: OmniTermSharedSwift
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.deedtm.omniterm.widget
+        PRODUCT_NAME: OmniTermWidget
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: OmniTerm
+        SKIP_INSTALL: YES
+    entitlements:
+      path: OmniTermWidget/OmniTermWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.github.deedtm.omniterm
+    info:
+      path: OmniTermWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  OmniTermShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: OmniTermShare
+      - path: OmniTermSharedSwift
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.deedtm.omniterm.share
+        PRODUCT_NAME: OmniTermShare
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "В OmniTerm"
+        SKIP_INSTALL: YES
+    entitlements:
+      path: OmniTermShare/OmniTermShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.github.deedtm.omniterm
+    info:
+      path: OmniTermShare/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 4
+              NSExtensionActivationSupportsImageWithMaxCount: 4
+              NSExtensionActivationSupportsFileWithMaxCount: 4
 
 schemes:
   OmniTerm:
     build:
       targets:
         OmniTerm: all
+        OmniTermWidget: all
+        OmniTermShare: all
     run:
       config: Debug
     archive:

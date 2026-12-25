@@ -210,3 +210,85 @@ data class StudyInfoNoteEntity(
     val pinned: Boolean,
     val createdAtEpochMs: Long,
 )
+
+@Entity(
+    tableName = "subject_memory",
+    indices = [Index("subjectId"), Index("topicKey")],
+)
+data class SubjectMemoryEntity(
+    @PrimaryKey val id: String,
+    val subjectId: String?,
+    val category: String,
+    val topicKey: String,
+    val title: String,
+    val detail: String,
+    val sourceLabel: String,
+    val status: String,
+    val supersededById: String?,
+    val observedAtEpochMs: Long,
+    val validUntilEpochDay: Long?,
+    val pinned: Boolean,
+)
+
+@Entity(
+    tableName = "change_events",
+    indices = [Index("subjectId"), Index("timestampEpochMs")],
+)
+data class ChangeEventEntity(
+    @PrimaryKey val id: String,
+    val subjectId: String?,
+    val subjectName: String,
+    val sourceType: String,
+    val eventKind: String,
+    val title: String,
+    val detail: String,
+    val deltaNumeric: Double?,
+    val timestampEpochMs: Long,
+    val isRead: Boolean,
+)
+
+@Entity(
+    tableName = "grade_history",
+    primaryKeys = ["sourceId", "epochDay"],
+    foreignKeys = [
+        ForeignKey(
+            entity = DataSourceEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sourceId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("sourceId"), Index("subjectId")],
+)
+data class GradeHistoryEntity(
+    val sourceId: String,
+    val subjectId: String,
+    val epochDay: Long,
+    val studentScore: Double?,
+    val maxScore: Double?,
+    val groupMedian: Double?,
+    val groupP25: Double?,
+    val groupP75: Double?,
+    val studentPercentile: Float?,
+    val gradeLabel: String,
+    val recordedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "group_rosters",
+    foreignKeys = [
+        ForeignKey(
+            entity = DataSourceEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sourceId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("subjectId")],
+)
+data class GroupRosterEntity(
+    @PrimaryKey val sourceId: String,
+    val subjectId: String,
+    val rosterJson: String,
+    val updatedAtEpochMs: Long,
+)

@@ -5,6 +5,7 @@ import io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary
 import io.github.deedtm.omniterm.domain.model.CanonicalSubjectState
 import io.github.deedtm.omniterm.domain.model.CheatabilityLevel
 import io.github.deedtm.omniterm.domain.model.CourseImportance
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.CourseUrgencyPolicy
 import io.github.deedtm.omniterm.domain.model.DeterministicSubjectScore
 import io.github.deedtm.omniterm.domain.model.MetricHistoryPoint
@@ -31,7 +32,16 @@ class DeterministicPriorityEngine {
         if (subjects.isEmpty()) return emptyList()
 
         val drafts = subjects.map { state -> scoreSingle(state, todayEpochDay) }
-        val shares = allocateFocusShares(drafts.map { it.urgencyScore.coerceAtLeast(5) })
+        val activeUrgentExists = drafts.any { it.healthBadge != SubjectHealth.COMPLETED && it.urgencyScore >= 25 }
+        val focusWeights = drafts.map { draft ->
+            when {
+                draft.healthBadge == SubjectHealth.COMPLETED -> 0
+                draft.urgencyScore < 25 && activeUrgentExists -> 0
+                draft.urgencyScore < 15 -> 0
+                else -> draft.urgencyScore
+            }
+        }
+        val shares = allocateFocusShares(focusWeights)
 
         return drafts.mapIndexed { index, draft ->
             draft.copy(focusSharePercent = shares[index])
@@ -60,16 +70,20 @@ class DeterministicPriorityEngine {
 
     private fun allocateFocusShares(weights: List<Int>): List<Int> {
         if (weights.isEmpty()) return emptyList()
-        if (weights.size == 1) return listOf(100)
+        val sumWeights = weights.sum()
+        if (sumWeights <= 0) return List(weights.size) { 0 }
+        val nonZeroIndices = weights.indices.filter { weights[it] > 0 }
+        if (nonZeroIndices.size == 1) {
+            return List(weights.size) { if (it == nonZeroIndices[0]) 100 else 0 }
+        }
 
-        val sumWeights = weights.sum().coerceAtLeast(1).toDouble()
-        val exact = weights.map { (it / sumWeights) * 100.0 }
+        val exact = weights.map { (it.toDouble() / sumWeights.toDouble()) * 100.0 }
         val base = exact.map { it.toInt() }.toMutableList()
         var remainder = 100 - base.sum()
 
-        val order = exact.indices.sortedByDescending { exact[it] - base[it] }
+        val order = nonZeroIndices.sortedByDescending { exact[it] - base[it] }
         var idx = 0
-        while (remainder > 0) {
+        while (remainder > 0 && order.isNotEmpty()) {
             base[order[idx % order.size]] += 1
             remainder -= 1
             idx += 1
@@ -78,19 +92,36 @@ class DeterministicPriorityEngine {
     }
 
     private fun scoreSingle(state: CanonicalSubjectState, todayEpochDay: Long): DeterministicSubjectScore {
-        var score = 20
+        val primaryGrade = state.gradeSummaries.firstOrNull {
+            it.groupPeerCount > 0 || it.overallColorScore != null
+        } ?: state.gradeSummaries.firstOrNull()
+
+        if (state.rules.lifecycleStatus == CourseLifecycleStatus.COMPLETED) {
+            val label = state.rules.finalResultLabel.ifBlank { "Курс завершён" }
+            return DeterministicSubjectScore(
+                subjectId = state.subjectId,
+                subjectName = state.subjectName,
+                urgencyScore = 0,
+                healthBadge = SubjectHealth.COMPLETED,
+                focusSharePercent = 0,
+                primaryGradeSummary = primaryGrade,
+                metricForecasts = emptyMap(),
+                weakSpots = emptyList(),
+                strongSpots = listOf(label),
+                reasons = listOf(label),
+            )
+        }
+
+        var score = 15
         val weakSpots = mutableListOf<String>()
         val strongSpots = mutableListOf<String>()
         val reasons = mutableListOf<String>()
         var hasCriticalStatus = false
 
-        val primaryGrade = state.gradeSummaries.firstOrNull {
-            it.groupPeerCount > 0 || it.overallColorScore != null
-        } ?: state.gradeSummaries.firstOrNull()
-
         val blueprint = state.rules.blueprint
         val policy = blueprint?.urgencyPolicy ?: CourseUrgencyPolicy()
         val isPassFail = state.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL
+        val isRelaxed = state.rules.lifecycleStatus == CourseLifecycleStatus.RELAXED
         val daysLeft = state.examDaysRemaining
 
         state.gradeSummaries.forEach { summary ->
@@ -116,14 +147,17 @@ class DeterministicPriorityEngine {
                             score += 10
                             reasons.add("Текущая оценка ${summary.gradeLabel} (семестр идёт, темп выше медианы)")
                         }
-                        summary.studentPercentile == null ||
-                            summary.studentPercentile < 0.35f ||
-                            (daysLeft != null && daysLeft <= 14) ||
+                        summary.studentPercentile == null && (daysLeft == null || daysLeft > 14) -> {
+                            score += 10
+                            reasons.add("Текущая оценка ${summary.gradeLabel} (семестр идёт, рейтинг группы не задан)")
+                        }
+                        (summary.studentPercentile != null && summary.studentPercentile < 0.30f) ||
+                            (daysLeft != null && daysLeft in 0..14) ||
                             !policy.ignoreMidSemesterFailGrades -> {
                             hasCriticalStatus = true
-                            score += 35
+                            score += 32
                             weakSpots.add("${summary.sourceTitle}: оценка «${summary.gradeLabel}»")
-                            reasons.add("Критический статус: ${summary.gradeLabel}")
+                            reasons.add("Срочный статус: ${summary.gradeLabel}")
                         }
                         else -> {
                             score += 18
@@ -192,20 +226,20 @@ class DeterministicPriorityEngine {
             }
         }
 
-        if (daysLeft != null) {
+        if (daysLeft != null && daysLeft >= 0) {
             val examBoost = when {
-                daysLeft <= 0 -> 25
+                daysLeft == 0 -> 25
                 daysLeft <= 3 -> 24
-                daysLeft <= 7 -> 20
-                daysLeft <= 14 -> 14
-                daysLeft <= 30 -> 8
-                daysLeft <= 60 -> 3
+                daysLeft <= 7 -> 18
+                daysLeft <= 14 -> 12
+                daysLeft <= 30 -> 6
+                daysLeft <= 60 -> 2
                 else -> 0
             }
             if (examBoost > 0) {
                 score += examBoost
                 reasons.add(
-                    if (daysLeft <= 0) "Экзамен или зачёт уже скоро"
+                    if (daysLeft == 0) "Экзамен или зачёт сегодня"
                     else "До экзамена $daysLeft дн.",
                 )
             }
@@ -219,34 +253,43 @@ class DeterministicPriorityEngine {
         score += deadlineEval.first
         if (deadlineEval.second) hasCriticalStatus = true
 
-        val datedPendingCount = state.upcomingDeadlines.count { it.daysUntilDue != null }
-        if (datedPendingCount > 0) {
-            val datedBoost = (((datedPendingCount + 1) / 2).coerceAtMost(6) * submissionWindowFactor(state.daysUntilNextSubmission)).roundToInt()
-            score += datedBoost.coerceAtMost(8)
-            reasons.add("Предстоящих дедлайнов: $datedPendingCount")
-        } else if (state.checklistSummary.total > 0 && state.checklistSummary.done == state.checklistSummary.total) {
+        if (state.checklistSummary.total > 0 && state.checklistSummary.done == state.checklistSummary.total) {
             strongSpots.add("Все ${state.checklistSummary.total} дедлайнов закрыты")
         }
 
-        val importanceMultiplier = if (hasCriticalStatus) {
+        // If pass/fail credit threshold is already met, downgrade any residual noise to calm/ahead.
+        if (isPassFail && passThresholdMet) {
+            hasCriticalStatus = false
+            score = score.coerceAtMost(20)
+        }
+
+        val baseImportance = if (hasCriticalStatus && !isRelaxed) {
             state.rules.importance.multiplier.coerceAtLeast(1.0f)
         } else {
             state.rules.importance.multiplier * state.rules.cheatability.loadMultiplier
         }
-        if (state.rules.importance == CourseImportance.CRITICAL) {
+        val lifecycleMultiplier = if (isRelaxed) 0.4f else 1.0f
+        if (isRelaxed) {
+            hasCriticalStatus = false
+            reasons.add("Спокойный режим")
+        }
+        if (state.rules.importance == CourseImportance.CRITICAL && !isRelaxed) {
             reasons.add("Приоритетный предмет")
         }
         if (state.rules.cheatability == CheatabilityLevel.HIGH && !hasCriticalStatus) {
             strongSpots.add("Низкие затраты на поддержание курса")
         }
 
-        val finalUrgency = (score * importanceMultiplier).roundToInt().coerceIn(5, 100)
+        var finalUrgency = (score * baseImportance * lifecycleMultiplier).roundToInt().coerceIn(5, 100)
+        if (isPassFail && passThresholdMet) {
+            finalUrgency = finalUrgency.coerceAtMost(20)
+        }
         val hasActiveLagging = policy.trackLaggingTasks &&
             primaryGrade?.taskComparisons?.any {
                 it.isLaggingBehindGroup && !it.isExpired && it.retakePolicy != TaskRetakePolicy.CONTINUOUS_POOL
             } == true
         val hasImminentLagging = hasActiveLagging && state.daysUntilNextSubmission != null && state.daysUntilNextSubmission <= 2
-        val hasImminentDeadline = state.upcomingDeadlines.any { it.daysUntilDue != null && it.daysUntilDue <= 2 }
+        val hasImminentDeadline = state.upcomingDeadlines.any { it.daysUntilDue != null && it.daysUntilDue in 0..2 }
         val isAheadByColor = primaryGrade?.overallColorScore?.let { it >= 0.50f } == true
         val isAheadByPercentile = policy.trackPeerComparison &&
             !primaryGrade?.usesColorBasedGrading.orFalse() &&
@@ -398,6 +441,14 @@ class DeterministicPriorityEngine {
         }
 
         if (daysLeft != null && daysLeft <= 0) {
+            if (daysLeft < -14) {
+                // Distant past metric deadline is stale noise — do not keep course permanently CRITICAL
+                return SingleMetricOutcome(
+                    boost = 0,
+                    critical = false,
+                    forecast = MetricPaceForecast(m.id, null, observedPerWeek, 0.0, PaceStatus.UNKNOWN),
+                )
+            }
             if (m.isHardBarrier) {
                 weakSpots?.add("${m.title}: ${formatNum(eff)}/${formatNum(target)} — срок барьера истёк")
                 reasons?.add("Не выполнен барьер в срок: ${m.title}")
@@ -537,6 +588,12 @@ class DeterministicPriorityEngine {
             val weeksLate = if (days < 0) ((-days - 1) / 7) + 1 else 0
             if (d.maxLateWeeks != null && weeksLate > d.maxLateWeeks) {
                 return@forEach // Closed / expired task should not drive urgency
+            }
+            // Ignore zombie overdue items when no explicit late window was configured
+            if (d.maxLateWeeks == null) {
+                val isTestLike = d.kind == io.github.deedtm.omniterm.domain.model.TaskKind.TEST ||
+                    d.kind == io.github.deedtm.omniterm.domain.model.TaskKind.EXAM_QUESTION
+                if ((isTestLike && days < -2) || days < -10) return@forEach
             }
 
             if (state.daysUntilNextSubmission != null) {
@@ -698,7 +755,7 @@ class DeterministicPriorityEngine {
                 val maxD = t.maxObservedDelayWeeks
                 d != null && (d >= 2 || (maxD != null && d >= maxD))
             }
-            if (hasLastChanceTask && (daysUntilNextSubmission == null || daysUntilNextSubmission <= 2)) {
+            if (hasLastChanceTask && daysUntilNextSubmission != null && daysUntilNextSubmission <= 2) {
                 isCritical = true
             }
 

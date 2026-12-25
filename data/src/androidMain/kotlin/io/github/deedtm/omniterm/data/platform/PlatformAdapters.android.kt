@@ -127,7 +127,7 @@ class AndroidPlatformEnvironment(
         val storageRootCanonical = runCatching { storageDir.canonicalPath }.getOrNull() ?: return uriString
 
         // Already copied into our private storage
-        if (uri.scheme == "file") {
+        if (uri.scheme?.lowercase() == "file") {
             val existing = uri.path?.let { File(it) }
             val existingCanonical = existing?.let { runCatching { it.canonicalPath }.getOrNull() }
             if (existing != null &&
@@ -143,8 +143,8 @@ class AndroidPlatformEnvironment(
             val safeName = sanitizeAttachedFileName(displayName)
             val destFile = File(storageDir, "${UUID.randomUUID()}_$safeName")
             val tempFile = File(storageDir, ".tmp_${UUID.randomUUID()}")
-            val inputStream: InputStream = when (uri.scheme) {
-                "file" -> uri.path?.let { File(it).takeIf(File::isFile)?.inputStream() }
+            val inputStream: InputStream = when (uri.scheme?.lowercase()) {
+                "file" -> resolveAllowedLocalFile(uri)?.inputStream()
                 else -> context.contentResolver.openInputStream(uri)
             } ?: return@runCatching uriString
 
@@ -183,7 +183,7 @@ class AndroidPlatformEnvironment(
 
     override fun deleteLocalSourceCopyIfOwned(uriString: String) {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
-        if (uri.scheme != "file") return
+        if (uri.scheme?.lowercase() != "file") return
         val path = uri.path ?: return
         runCatching {
             val storageDir = File(context.filesDir, ATTACHED_SOURCES_DIR)
@@ -199,8 +199,8 @@ class AndroidPlatformEnvironment(
     override fun readBytesFromUri(uriString: String): ByteArray? {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
         return runCatching {
-            val stream = when (uri.scheme) {
-                "file" -> uri.path?.let { File(it).takeIf { f -> f.isFile }?.inputStream() }
+            val stream = when (uri.scheme?.lowercase()) {
+                "file" -> resolveAllowedLocalFile(uri)?.inputStream()
                 else -> context.contentResolver.openInputStream(uri)
             } ?: return@runCatching null
             stream.use { input ->
@@ -219,8 +219,23 @@ class AndroidPlatformEnvironment(
         }.getOrNull()
     }
 
+    private fun resolveAllowedLocalFile(uri: Uri): File? {
+        val path = uri.path ?: return null
+        return runCatching {
+            val candidate = File(path)
+            if (!candidate.isFile) return@runCatching null
+            val canonical = candidate.canonicalPath
+            val allowedRoots = listOf(
+                File(context.filesDir, ATTACHED_SOURCES_DIR).canonicalPath,
+                File(context.cacheDir, SHARED_INBOX_DIR).canonicalPath,
+            )
+            if (allowedRoots.any { canonical.startsWith("$it${File.separator}") }) candidate else null
+        }.getOrNull()
+    }
+
     companion object {
         private const val ATTACHED_SOURCES_DIR = "attached_sources"
+        private const val SHARED_INBOX_DIR = "shared_inbox"
         private const val MAX_LOCAL_FILE_BYTES = 32L * 1024L * 1024L
 
         internal fun sanitizeAttachedFileName(rawName: String): String {
@@ -233,20 +248,19 @@ class AndroidPlatformEnvironment(
     }
 
     override fun readTextFromUri(uriString: String): String? {
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
-        return runCatching {
-            when (uri.scheme) {
-                "file" -> uri.path?.let { File(it).takeIf { f -> f.exists() }?.readText() }
-                else -> context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }
-        }.getOrNull()
+        val bytes = readBytesFromUri(uriString) ?: return null
+        return bytes.decodeToString()
     }
 
     override fun encodeImageAttachmentToBase64Jpeg(uriString: String): String? {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        fun openStream(): InputStream? = when (uri.scheme?.lowercase()) {
+            "file" -> resolveAllowedLocalFile(uri)?.inputStream()
+            else -> context.contentResolver.openInputStream(uri)
+        }
         return runCatching {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use {
+            openStream()?.use {
                 BitmapFactory.decodeStream(it, null, boundsOpts)
             }
             val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
@@ -255,7 +269,7 @@ class AndroidPlatformEnvironment(
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bmp = context.contentResolver.openInputStream(uri)?.use {
+            val bmp = openStream()?.use {
                 BitmapFactory.decodeStream(it, null, decodeOpts)
             } ?: return@runCatching null
             val out = ByteArrayOutputStream()

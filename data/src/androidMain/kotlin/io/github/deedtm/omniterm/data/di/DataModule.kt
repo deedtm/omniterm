@@ -18,22 +18,26 @@ import io.github.deedtm.omniterm.data.platform.PlatformEnvironment
 import io.github.deedtm.omniterm.data.parser.document.PdfDocumentParser
 import io.github.deedtm.omniterm.data.parser.document.TextAndDocxParser
 import io.github.deedtm.omniterm.data.parser.web.WebAndGitParser
+import io.github.deedtm.omniterm.data.repository.AnalyticsRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.BackupRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.LlmSettingsRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.PlanRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.ProfileRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.SourceRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.StudyInfoRepositoryImpl
+import io.github.deedtm.omniterm.data.repository.SubjectMemoryRepositoryImpl
 import io.github.deedtm.omniterm.data.repository.SubjectRepositoryImpl
 import io.github.deedtm.omniterm.data.telegram.TelegramTdLibRepository
 import io.github.deedtm.omniterm.data.worker.SourceSyncWorker
 import io.github.deedtm.omniterm.domain.repository.AiJobTracker
+import io.github.deedtm.omniterm.domain.repository.AnalyticsRepository
 import io.github.deedtm.omniterm.domain.repository.BackupRepository
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.PlanRepository
 import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
 import io.github.deedtm.omniterm.domain.repository.StudyInfoRepository
+import io.github.deedtm.omniterm.domain.repository.SubjectMemoryRepository
 import io.github.deedtm.omniterm.domain.repository.SubjectRepository
 import io.github.deedtm.omniterm.domain.repository.TelegramRepository
 import io.ktor.client.HttpClient
@@ -70,7 +74,12 @@ val dataModule = module {
             AppDatabase::class.java,
             "omniterm.db",
         )
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+            )
             .build()
     }
 
@@ -85,6 +94,10 @@ val dataModule = module {
     single { get<AppDatabase>().tokenUsageDao() }
     single { get<AppDatabase>().diagnosticLogDao() }
     single { get<AppDatabase>().studyInfoNoteDao() }
+    single { get<AppDatabase>().subjectMemoryDao() }
+    single { get<AppDatabase>().changeEventDao() }
+    single { get<AppDatabase>().gradeHistoryDao() }
+    single { get<AppDatabase>().groupRosterDao() }
 
     single { DiagnosticLogger(get(), get()) }
 
@@ -104,7 +117,14 @@ val dataModule = module {
         )
     }
 
-    single<io.github.deedtm.omniterm.data.ai.LocalLlmProvider> { AiCoreLlmProvider(get(), get()) }
+    single<io.github.deedtm.omniterm.data.ai.LocalLlmProvider> {
+        val tracker: io.github.deedtm.omniterm.data.worker.AppForegroundTracker = get()
+        AiCoreLlmProvider(
+            dispatchers = get(),
+            logger = get(),
+            isAppInForeground = { tracker.isForeground.value },
+        )
+    }
     single {
         val ctx = androidContext()
         val tracker: io.github.deedtm.omniterm.data.worker.AppForegroundTracker = get()
@@ -132,8 +152,10 @@ val dataModule = module {
     single { LlmRouter(get(), get(), get(), get(), get()) }
 
     single<ProfileRepository> { ProfileRepositoryImpl(get()) }
-    single<SubjectRepository> { SubjectRepositoryImpl(get(), get(), get(), get()) }
+    single<SubjectRepository> { SubjectRepositoryImpl(get(), get(), get(), get(), get()) }
     single<StudyInfoRepository> { StudyInfoRepositoryImpl(get()) }
+    single<SubjectMemoryRepository> { SubjectMemoryRepositoryImpl(get()) }
+    single<AnalyticsRepository> { AnalyticsRepositoryImpl(get(), get(), get()) }
     single<SourceRepository> {
         SourceRepositoryImpl(
             platform = get(),
@@ -148,6 +170,10 @@ val dataModule = module {
             metricHistoryDao = get(),
             tokenUsageDao = get(),
             studyInfoNoteDao = get(),
+            subjectMemoryDao = get(),
+            changeEventDao = get(),
+            gradeHistoryDao = get(),
+            groupRosterDao = get(),
             preferencesStore = get(),
             pdfDocumentParser = get(),
             textAndDocxParser = get(),
@@ -169,7 +195,7 @@ val dataModule = module {
     }
     single<PlanRepository> { PlanRepositoryImpl(get(), get(), get(), get(), get(), get()) }
     single<LlmSettingsRepository> { LlmSettingsRepositoryImpl(get(), get(), get(), get()) }
-    single<BackupRepository> { BackupRepositoryImpl(get(), get(), get(), get(), get(), get(), get()) }
+    single<BackupRepository> { BackupRepositoryImpl(get(), get(), get(), get(), get(), get(), get(), get()) }
     single<io.github.deedtm.omniterm.domain.repository.AppUpdateRepository> {
         io.github.deedtm.omniterm.data.update.GitHubUpdateChecker(
             platform = get(),

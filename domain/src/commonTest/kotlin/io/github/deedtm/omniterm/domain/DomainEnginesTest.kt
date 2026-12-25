@@ -19,6 +19,7 @@ import io.github.deedtm.omniterm.domain.model.CourseScoringMode
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.CourseWidgetType
 import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.MemoryCategory
 import io.github.deedtm.omniterm.domain.model.MetricHistoryPoint
 import io.github.deedtm.omniterm.domain.model.PaceStatus
 import io.github.deedtm.omniterm.domain.model.PlannedAction
@@ -30,6 +31,7 @@ import io.github.deedtm.omniterm.domain.model.SubjectAllocation
 import io.github.deedtm.omniterm.domain.model.SubjectFact
 import io.github.deedtm.omniterm.domain.model.SubjectFactKind
 import io.github.deedtm.omniterm.domain.model.SubjectHealth
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 import io.github.deedtm.omniterm.domain.model.SyncStatus
 import io.github.deedtm.omniterm.domain.model.TaskKind
@@ -149,8 +151,8 @@ class DomainEnginesTest {
         assertFalse(cloudPrompt1.userPrompt.contains("G901"))
         assertTrue(cloudPrompt1.userPrompt.contains("TARGET_STUDENT"))
 
-        val rulesIdx = cloudPrompt1.userPrompt.indexOf("=== ПРЕДМЕТЫ И ПРАВИЛА ===")
-        val stateIdx = cloudPrompt1.userPrompt.indexOf("=== СОСТОЯНИЕ НА")
+        val rulesIdx = cloudPrompt1.userPrompt.indexOf("=== ПРОФИЛЬ ===")
+        val stateIdx = cloudPrompt1.userPrompt.indexOf("=== АКТИВНЫЕ ПРЕДМЕТЫ ===")
         assertTrue(rulesIdx in 0 until stateIdx)
 
         val aiCorePrompt = promptBuilder.buildStrategicPrompt(profile, states, scores, ProviderType.AICORE_LOCAL, "2026-11-30")
@@ -648,6 +650,7 @@ class DomainEnginesTest {
     fun `strategic prompt includes live facts and manual temperature without formula anchoring`() {
         val builder = PromptBudgetBuilder()
         val profile = StudentProfile(fullName = "Соколов Алексей", groupCode = "G901", anonymizeCloudPrompts = true)
+        val nowMs = 20_000L * 86_400_000L
         val stateBase = CanonicalSubjectState(
             subjectId = "s_1",
             subjectName = "Алгоритмы",
@@ -655,36 +658,52 @@ class DomainEnginesTest {
             examDaysRemaining = 40,
             rules = AcademicRules(
                 manualTemperature = CourseTemperature.CALM,
-                activeFacts = listOf(
-                    SubjectFact(
-                        id = "f1",
-                        kind = SubjectFactKind.ONE_OFF_RESULT,
-                        title = "КР-2",
-                        summary = "балл=8/10, мед=6.5",
-                        createdAtEpochMs = 1L,
-                    ),
+            ),
+            memoryEntries = listOf(
+                SubjectMemoryEntry(
+                    id = "m1",
+                    subjectId = "s_1",
+                    category = MemoryCategory.RESULT_OVERRIDE,
+                    topicKey = "kr-2",
+                    title = "КР-2",
+                    detail = "балл=8/10, мед=6.5",
+                    observedAtEpochMs = nowMs,
                 ),
             ),
         )
         val scores = priorityEngine.evaluate(listOf(stateBase), todayEpochDay = 20_000L)
-        val built1 = builder.buildStrategicPrompt(profile, listOf(stateBase), scores, ProviderType.DEEPSEEK, "2026-12-04")
-        assertTrue(built1.userPrompt.contains("Вброс студента [ВЫСШИЙ ПРИОРИТЕТ · Разовая таблица]: КР-2 — балл=8/10, мед=6.5"))
-        assertTrue(built1.systemPrompt.contains("0 горящих курсов"))
+        val built1 = builder.buildStrategicPrompt(
+            profile = profile,
+            subjects = listOf(stateBase),
+            baselineScores = scores,
+            provider = ProviderType.DEEPSEEK,
+            todayIsoDate = "2026-12-04",
+            todayEpochDay = 20_000L,
+        )
+        assertTrue(built1.userPrompt.contains("Контекст [свежо, сегодня · Результаты и поправки]: КР-2 — балл=8/10, мед=6.5"))
+        assertTrue(built1.systemPrompt.contains("0 срочных курсов"))
         assertTrue(built1.userPrompt.contains("ручной_статус=CALM"))
         assertFalse(built1.userPrompt.contains("приоритет="))
         assertFalse(built1.userPrompt.contains("база="))
 
         val stateChanged = stateBase.copy(
-            rules = stateBase.rules.copy(
-                activeFacts = stateBase.rules.activeFacts + SubjectFact(
-                    id = "f2",
-                    kind = SubjectFactKind.ORAL_UPDATE,
-                    title = "Сдать ДЗ до среды",
-                    createdAtEpochMs = 2L,
-                ),
+            memoryEntries = stateBase.memoryEntries + SubjectMemoryEntry(
+                id = "m2",
+                subjectId = "s_1",
+                category = MemoryCategory.LIVE_STATUS,
+                topicKey = "hw-wed",
+                title = "Сдать ДЗ до среды",
+                observedAtEpochMs = nowMs,
             ),
         )
-        val built2 = builder.buildStrategicPrompt(profile, listOf(stateChanged), scores, ProviderType.DEEPSEEK, "2026-12-04")
+        val built2 = builder.buildStrategicPrompt(
+            profile = profile,
+            subjects = listOf(stateChanged),
+            baselineScores = scores,
+            provider = ProviderType.DEEPSEEK,
+            todayIsoDate = "2026-12-04",
+            todayEpochDay = 20_000L,
+        )
         assertNotEquals(built1.dossierHash, built2.dossierHash)
     }
 }

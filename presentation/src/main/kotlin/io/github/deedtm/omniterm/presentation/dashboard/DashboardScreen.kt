@@ -18,12 +18,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -57,7 +55,6 @@ import io.github.deedtm.omniterm.designsystem.theme.LocalSemanticColors
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.usecase.TemperatureSource
-import io.github.deedtm.omniterm.presentation.inbox.InboxIntakeDialog
 import org.koin.androidx.compose.koinViewModel
 import java.time.LocalDate
 import java.util.Locale
@@ -75,6 +72,7 @@ fun DashboardScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var expandHeroDetails by remember { mutableStateOf(false) }
     var showAllFocus by remember { mutableStateOf(false) }
+    var showChangesSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
@@ -93,7 +91,7 @@ fun DashboardScreen(
                 title = {
                     Column {
                         Text(
-                            text = "OmniTerm",
+                            text = "Сегодня",
                             style = MaterialTheme.typography.headlineMedium,
                         )
                         dash.profile.groupCode.takeIf { it.isNotBlank() }?.let { grp ->
@@ -125,16 +123,6 @@ fun DashboardScreen(
                 },
             )
         },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { viewModel.openInbox() },
-                shape = CircleShape,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                text = { Text("Вброс", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) },
-            )
-        },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -149,9 +137,7 @@ fun DashboardScreen(
                         title = "Настрой семестр за 30 секунд",
                         subtitle = "Нажми «Вброс» и кинь скриншот расписания, файл .ics/.xlsx или просто перечисли курсы с правилами — ИИ сам всё создаст.",
                         actionLabel = "Настроить через ИИ",
-                        onAction = {
-                            viewModel.openInbox(hintTitle = "Настройка семестра ИИ")
-                        },
+                        onAction = viewModel::openSemesterSetup,
                     )
                 }
                 return@LazyColumn
@@ -166,10 +152,11 @@ fun DashboardScreen(
                 else -> CourseTemperature.CALM
             }
             val heroHeadline = when {
-                burningList.size == 1 -> "Горит: ${burningList.first().subject.name}"
-                burningList.size > 1 -> "Горит ${burningList.size} курса"
-                attentionList.size == 1 -> "Внимание: ${attentionList.first().subject.name}"
-                attentionList.size > 1 -> "Внимание: ${attentionList.size} курса"
+                dash.subjectStatuses.isEmpty() && dash.completedSubjects.isNotEmpty() -> "Все курсы сданы"
+                burningList.size == 1 -> "Срочно: ${burningList.first().subject.name}"
+                burningList.size > 1 -> "Срочно: ${pluralCoursesRu(burningList.size)}"
+                attentionList.size == 1 -> "Скоро: ${attentionList.first().subject.name}"
+                attentionList.size > 1 -> "Скоро: ${pluralCoursesRu(attentionList.size)}"
                 else -> "Всё спокойно"
             }
             val latestPlan = dash.latestAiPlan
@@ -181,7 +168,6 @@ fun DashboardScreen(
             }
             val hasAdvice = latestPlan != null && (latestPlan.weakSpots.isNotEmpty() || latestPlan.tacticalAdvice.isNotEmpty())
             val badgeText = when {
-                dash.isAiPlanStale -> "Данные обновились · обнови план"
                 hasAdvice && !expandHeroDetails -> "Сводка ИИ · подробнее"
                 hasAdvice && expandHeroDetails -> "Сводка ИИ · скрыть"
                 else -> "Статус семестра"
@@ -231,6 +217,50 @@ fun DashboardScreen(
                 }
             }
 
+            if (uiState.changeEvents.isNotEmpty()) {
+                item(key = "whats_changed_strip") {
+                    val latest = uiState.changeEvents.first()
+                    val unread = uiState.unreadChangesCount
+                    Surface(
+                        onClick = {
+                            showChangesSheet = true
+                            if (unread > 0) viewModel.markAllChangesRead()
+                        },
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (unread > 0) "Что изменилось ($unread)" else "Что изменилось",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${latest.subjectName}: ${latest.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Все →",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+
             // 2. Top focus actions (minimalist: max 3 by default, expandable)
             val aiTasks = latestPlan?.prioritizedTasks.orEmpty()
             val todayEpoch = LocalDate.now().toEpochDay()
@@ -255,8 +285,8 @@ fun DashboardScreen(
                     val shownTasks = if (showAllFocus) aiTasks.take(7) else aiTasks.take(3)
                     itemsIndexed(shownTasks, key = { idx, t -> "ai_task_${idx}_${t.taskTitle}" }) { _, task ->
                         val matchedId = subjectIdByName[task.subjectName.trim().lowercase()]
-                        val isUrgent = task.priority.equals("CRITICAL", ignoreCase = true) ||
-                            task.priority.equals("HIGH", ignoreCase = true)
+                        val isCritical = task.priority.equals("CRITICAL", ignoreCase = true)
+                        val isHigh = task.priority.equals("HIGH", ignoreCase = true)
                         val sem = LocalSemanticColors.current
                         Surface(
                             onClick = { matchedId?.let(onOpenSubject) },
@@ -294,8 +324,16 @@ fun DashboardScreen(
                                 if (hint.isNotBlank()) {
                                     Spacer(Modifier.width(10.dp))
                                     Surface(
-                                        color = if (isUrgent) sem.criticalContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = if (isUrgent) sem.critical else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = when {
+                                            isCritical -> sem.criticalContainer
+                                            isHigh -> sem.behindContainer
+                                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        contentColor = when {
+                                            isCritical -> sem.critical
+                                            isHigh -> sem.behind
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         shape = CircleShape,
                                     ) {
                                         Text(
@@ -423,7 +461,8 @@ fun DashboardScreen(
                     grade == null -> null
                     grade.usesColorBasedGrading && grade.overallColorText.isNotBlank() -> grade.overallColorText
                     grade.studentScore != null -> {
-                        val sStr = formatShortNum(grade.studentScore!!)
+                        val scoreVal = grade.studentScore ?: 0.0
+                        val sStr = formatShortNum(scoreVal)
                         val mStr = grade.maxScore?.let { "/${formatShortNum(it)}" }.orEmpty()
                         val medStr = grade.groupMedian?.let { " (мед. ${formatShortNum(it)})" }.orEmpty()
                         "$sStr$mStr б.$medStr"
@@ -479,9 +518,13 @@ fun DashboardScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                val srcTag = if (status.temperatureSource == TemperatureSource.MANUAL) "ручн." else ""
-                                TemperaturePill(temperature = status.temperature, sourceTag = srcTag)
+                                val showPill = status.temperature != CourseTemperature.CALM ||
+                                    status.temperatureSource == TemperatureSource.MANUAL
+                                if (showPill) {
+                                    Spacer(Modifier.width(8.dp))
+                                    val srcTag = if (status.temperatureSource == TemperatureSource.MANUAL) "ручн." else ""
+                                    TemperaturePill(temperature = status.temperature, sourceTag = srcTag)
+                                }
                             }
                             if (subtitle.isNotBlank()) {
                                 Text(
@@ -499,21 +542,26 @@ fun DashboardScreen(
         }
     }
 
-    if (uiState.inbox.isOpen) {
-        InboxIntakeDialog(
-            initialText = uiState.inbox.initialText,
-            initialAttachments = uiState.inbox.initialAttachments,
-            hintTitle = uiState.inbox.hintTitle,
-            startVoiceOnOpen = uiState.inbox.startVoiceOnOpen,
-            autoApply = uiState.telegramConfig.autoApplyUpdates,
-            isParsing = uiState.inbox.isParsing,
-            parseError = uiState.inbox.parseError,
-            parseResult = uiState.inbox.parseResult,
-            onParseWithAi = viewModel::parseInbox,
-            onApplyProposals = viewModel::applyInbox,
-            onDismiss = viewModel::dismissInbox,
+    if (showChangesSheet) {
+        ChangeFeedSheet(
+            events = uiState.changeEvents,
+            onOpenSubject = onOpenSubject,
+            onClear = viewModel::clearChangeEvents,
+            onDismiss = { showChangesSheet = false },
         )
     }
+}
+
+private fun pluralCoursesRu(n: Int): String {
+    val mod100 = n % 100
+    val mod10 = n % 10
+    val word = when {
+        mod100 in 11..14 -> "курсов"
+        mod10 == 1 -> "курс"
+        mod10 in 2..4 -> "курса"
+        else -> "курсов"
+    }
+    return "$n $word"
 }
 
 private fun formatShortNum(v: Double): String {

@@ -1,14 +1,16 @@
 package io.github.deedtm.omniterm.domain.engine
 
 import io.github.deedtm.omniterm.core.privacy.PromptAnonymizer
+import io.github.deedtm.omniterm.domain.model.MemoryDecayTier
 import io.github.deedtm.omniterm.domain.model.OneOffSheetExtract
 import io.github.deedtm.omniterm.domain.model.StudentProfile
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
 
 /**
- * Builds the compact prompt that turns an unstructured student note or forwarded Telegram message
- * (plus any pre-extracted one-off Google Sheet summaries) into structured, confirmable actions.
+ * Builds the prompt that turns an unstructured student note, share-sheet item, or Telegram message
+ * into structured, consolidating actions (no duplicate/contradictory fact piles).
  */
 object InboxPromptBuilder {
 
@@ -20,58 +22,62 @@ object InboxPromptBuilder {
         oneOffSheets: List<OneOffSheetExtract>,
         todayIsoDate: String,
         anonymize: Boolean = true,
+        memoryBySubjectId: Map<String?, List<SubjectMemoryEntry>> = emptyMap(),
+        todayEpochDay: Long = 0L,
     ): Pair<String, String> {
         val system = """
-Ты — универсальный ИИ-ассистент и главный пульт управления в OmniTerm.
-Студент прислал текст, голосовую команду, сообщение из Telegram, скриншот/фото (оценок, доски, расписания), файл (.ics/.html/.xlsx/.pdf) или ссылку (Google Таблица, HTML-страница расписания, сайт курса, Git-репозиторий).
-Твоя задача — В ПЕРВУЮ ОЧЕРЕДЬ выполнить конкретные изменения в предметах и их настройках/источниках, и только ВО ВТОРУЮ ОЧЕРЕДЬ сохранять обычные заметки/вбросы.
+Ты — универсальный ИИ-ассистент OmniTerm.
+Студент прислал текст, голос, пересланное сообщение из Telegram, скриншот, файл или ссылку.
+Преобразуй суть в минимальный набор конкретных, непротиворечивых действий.
 Верни СТРОГО один валидный JSON без markdown:
 {
-  "summary": "1 короткая фраза что распознано и изменено",
+  "summary": "1 короткая фраза что распознано",
   "actions": [
     {
-      "type": "CREATE_SUBJECT|UPDATE_SUBJECT_SETTINGS|DELETE_SUBJECT|ATTACH_SOURCE|ATTACH_PERMANENT_SHEET|ADD_DEADLINE|COMPLETE_DEADLINE|ADJUST_METRIC|SET_TEMPERATURE|ADD_FACT|ADD_INFO_NOTE",
-      "subjectId": "точный id предмета из списка или null если CREATE_SUBJECT / общая инфа / новый предмет из этого же пакета",
-      "subjectName": "название предмета (обязательно для CREATE_SUBJECT и если привязываешь действие к новому предмету из этого же ответа)",
-      "newSubjectName": "новое название (только если просят переименовать предмет в UPDATE_SUBJECT_SETTINGS)",
+      "type": "CREATE_SUBJECT|UPDATE_SUBJECT_SETTINGS|MARK_COURSE_COMPLETED|DELETE_SUBJECT|ATTACH_SOURCE|UPSERT_MEMORY|RESOLVE_MEMORY|ADD_DEADLINE|COMPLETE_DEADLINE|ADJUST_METRIC|SET_TEMPERATURE",
+      "subjectId": "точный id предмета или null",
+      "subjectName": "название предмета",
+      "newSubjectName": "только если переименовывают курс",
       "title": "короткий заголовок (до 70 символов)",
-      "detail": "полная полезная суть / правила курса / балл / ссылки / аудитория / контекст",
-      "assessmentFormat": "GRADED|PASS_FAIL (для CREATE_SUBJECT или UPDATE_SUBJECT_SETTINGS)",
-      "targetGrade": "цель, например 5 или A или Зачёт (для CREATE_SUBJECT или UPDATE_SUBJECT_SETTINGS)",
-      "examIsoDate": "YYYY-MM-DD или null (для CREATE_SUBJECT или UPDATE_SUBJECT_SETTINGS)",
+      "detail": "конкретная суть / баллы / ссылки / контекст",
+      "assessmentFormat": "GRADED|PASS_FAIL",
+      "targetGrade": "5 или A или Зачёт",
+      "examIsoDate": "YYYY-MM-DD или null",
+      "finalResultLabel": "например Зачёт или 5 или A (для MARK_COURSE_COMPLETED)",
+      "lifecycleStatus": "ACTIVE|RELAXED|COMPLETED (для UPDATE_SUBJECT_SETTINGS)",
       "submissionDaysOfWeek": [1, 3],
       "weeklyClassHours": 3.0,
-      "gradingSystem": "система оценивания (опционально для UPDATE_SUBJECT_SETTINGS / CREATE_SUBJECT)",
-      "passThreshold": "порог зачёта/автомата (опционально для UPDATE_SUBJECT_SETTINGS / CREATE_SUBJECT)",
-      "checkingFormat": "формат проверки/сдачи (опционально для UPDATE_SUBJECT_SETTINGS / CREATE_SUBJECT)",
+      "gradingSystem": "система оценивания",
+      "passThreshold": "порог зачёта",
+      "checkingFormat": "формат проверки",
       "importance": "CRITICAL|NORMAL|ELECTIVE или null",
-      "sourceType": "GOOGLE_SHEET_GRADES|GOOGLE_SHEET_SYLLABUS|WEB_PAGE|GIT_REPO (для ATTACH_SOURCE)",
-      "factKind": "ORAL_UPDATE|ONE_OFF_RESULT|STATUS_NOTE",
-      "infoCategory": "ANNOUNCEMENT|LINK|ORG_INFO|MATERIAL|OTHER",
-      "sourceLabel": "из какого чата/топика/файла (если есть)",
+      "sourceType": "GOOGLE_SHEET_GRADES|GOOGLE_SHEET_SYLLABUS|WEB_PAGE|GIT_REPO",
+      "memoryCategory": "RESULT_OVERRIDE|LIVE_STATUS|COURSE_RULE|REFERENCE",
+      "topicKey": "короткий стабильный ключ темы (например kr_2, hw_4, exam_format, syllabus_link)",
+      "replacesMemoryIds": ["id старой заметки, если новая её заменяет или отменяет"],
+      "validUntilIsoDate": "YYYY-MM-DD или null (когда временный статус/перенос устареет)",
+      "sourceLabel": "из какого чата/файла",
       "dueIsoDate": "YYYY-MM-DD или null",
       "taskKind": "HOMEWORK|LAB|TEST|EXAM_QUESTION|OTHER",
       "hasLatePenalty": false,
-      "metricId": "id счётчика если ADJUST_METRIC, иначе null",
+      "metricId": "id счётчика или null",
       "metricDelta": 5.0,
       "temperature": "BURNING|ATTENTION|CALM или null",
-      "sheetUrl": "точный URL если ATTACH_SOURCE или ATTACH_PERMANENT_SHEET, иначе null"
+      "sheetUrl": "точный URL если ATTACH_SOURCE"
     }
   ]
 }
 
-Правила (строго по приоритету):
-0. ПРИОРИТЕТ ДЕЙСТВИЙ: В ПЕРВУЮ ОЧЕРЕДЬ пытайся изменить реальную структуру/настройки предметов (CREATE_SUBJECT, UPDATE_SUBJECT_SETTINGS, ATTACH_SOURCE, DELETE_SUBJECT, ADD_DEADLINE, COMPLETE_DEADLINE, ADJUST_METRIC, SET_TEMPERATURE). ТОЛЬКО ВО ВТОРУЮ ОЧЕРЕДЬ (если это живой устный факт/статус/результат, который не выражается настройкой предмета, либо полезная справочная ссылка/новость) создавай ADD_FACT или ADD_INFO_NOTE. НЕ дублируй одно и то же изменение сразу и в UPDATE_SUBJECT_SETTINGS, и в ADD_FACT.
-1. Используй ТОЛЬКО точные subjectId и metricId из списка ниже! Если в заголовке блока Telegram указано [ПРИВЯЗАН К ПРЕДМЕТУ: subjectId=...], используй именно этот subjectId (если сообщение явно не про другой предмет). Если указано [ПРИВЯЗАН К: Общее], используй ADD_INFO_NOTE с subjectId=null.
-2. ПРИОРИТЕТ В TELEGRAM: Сообщения с пометкой [АДМИН/ПРЕПОД] — авторитетные (преподаватели, ассистенты, администраторы чатов). Извлекай факты, дедлайны, переносы и правила В ПЕРВУЮ ОЧЕРЕДЬ из них! Сообщения [студент] и строки «[контекст · ...]» в ветках reply нужны в основном чтобы понять, на какой вопрос ответил админ/преподаватель. НЕ принимай непроверенные догадки или вопросы студентов за официальные факты.
-3. РАСПИСАНИЕ И НОВЫЕ ПРЕДМЕТЫ: Если студент прислал расписание (ссылка на сайт/HTML, Google-таблица, файл .ics/.html/.xlsx, скриншот или текст) или просит создать/импортировать курсы — создавай CREATE_SUBJECT для каждого нового предмета (указывай subjectName, assessmentFormat, targetGrade, examIsoDate, submissionDaysOfWeek 1=Пн..7=Вс, weeklyClassHours, а в detail — краткие правила). Если предмет уже есть в списке и нужно обновить его дни сдачи/экзамен/цель/правила — используй UPDATE_SUBJECT_SETTINGS (НЕ создавай дубликат!).
-4. НАСТРОЙКА ПРЕДМЕТА: Если студент меняет правила, порог, цель, формат (зачёт/оценка), дату экзамена, дни практик, название или важность существующего курса — используй UPDATE_SUBJECT_SETTINGS. Если просит удалить/убрать курс — DELETE_SUBJECT.
-5. ПОДКЛЮЧЕНИЕ ИСТОЧНИКОВ: Если студент просит прикрепить/добавить постоянную таблицу баллов, сайт курса или Git-репозиторий (в т.ч. к предмету, который создаётся этим же ответом — укажи точный subjectName!) — используй ATTACH_SOURCE (или ATTACH_PERMANENT_SHEET для Google-таблицы) с точным URL в sheetUrl и подходящим sourceType. Для разовой таблицы результатов одной КР/теста используй ADD_FACT с factKind="ONE_OFF_RESULT".
-6. ЗАКРЫТИЕ РАБОТ: Если студент пишет, что сдал/сделал/закрыл работу (например «сдал ДЗ-4», «закрыл лабу 2», «написал КР»), создавай COMPLETE_DEADLINE с названием работы в title (и если назван балл/условие — дополнительно ADD_FACT, так как вброс студента имеет высший приоритет над устаревшей таблицей).
-7. ДЕДЛАЙНЫ: Если упоминается дата будущей работы/сдачи/теста — вычисляй точную дату YYYY-MM-DD относительно «Сегодня» и создавай ADD_DEADLINE.
-8. ИНФО И СЧЁТЧИКИ: Для справочной информации без дедлайна (ссылка, аудитория, консультации, слайды, оргвопросы) — ADD_INFO_NOTE с сохранением ссылок в detail. Для +/- к счётчику — ADJUST_METRIC с точным metricId. Для ручной оценки срочности («горит», «всё спокойно») — SET_TEMPERATURE.
-9. Игнорируй остаточный флуд, шутки и пустые вопросы студентов без ответа преподавателя.
-10. Внутри строк используй «ёлочки» вместо двойных кавычек.
+Правила (строго):
+1. НЕ плоди дубликаты! Перед созданием заметки проверь список «ТЕКУЩИЕ ЗАМЕТКИ» у предмета:
+   - Если новая инфа уточняет или заменяет существующую заметку с похожей темой — используй UPSERT_MEMORY с тем же topicKey и укажи старый id в replacesMemoryIds.
+   - Если старое напоминание/статус больше неактуально (например КР прошла, работа проверена, вопрос закрыт) — обязательно добавь RESOLVE_MEMORY (id в replacesMemoryIds) и НЕ оставляй противоречий.
+   - НЕ дублируй одно и то же изменение сразу в двух действиях (например UPDATE_SUBJECT_SETTINGS и UPSERT_MEMORY).
+2. ЗАВЕРШЕНИЕ КУРСА: Если написано, что курс закрыт / получен зачёт или итоговая оценка / семестр по предмету закончился — используй MARK_COURSE_COMPLETED с finalResultLabel.
+3. НЕ СОЗДАВАЙ ПРОШЛЫЕ ДЕДЛАЙНЫ: ADD_DEADLINE только для будущих дат (>= «Сегодня»). Если событие уже прошло — используй COMPLETE_DEADLINE или RESOLVE_MEMORY (и RESULT_OVERRIDE, если известен балл).
+4. ПРИОРИТЕТ В TELEGRAM: Пометка [АДМИН/ПРЕПОД] авторитетна; догадки [студент] не считай официальным фактом.
+5. ИСТОЧНИКИ И РАСПИСАНИЕ: Для постоянных ссылок (таблица, сайт курса, Git) — ATTACH_SOURCE. Для импорта новых курсов из расписания — CREATE_SUBJECT. Для разовой таблицы результатов одной КР — UPSERT_MEMORY с memoryCategory="RESULT_OVERRIDE".
+6. Внутри строк используй «ёлочки» вместо двойных кавычек.
         """.trimIndent()
 
         val safeText = if (anonymize) {
@@ -91,7 +97,39 @@ object InboxPromptBuilder {
                 } else {
                     ""
                 }
-                appendLine("- subjectId=${subj.id} | название=«${subj.name}» | формат=${subj.displayTargetLabel}$mStr")
+                val lcStr = if (subj.isCompleted) " [СДАН]" else ""
+                appendLine("- subjectId=${subj.id} | название=«${subj.name}»$lcStr | формат=${subj.displayTargetLabel}$mStr")
+
+                val memories = memoryBySubjectId[subj.id].orEmpty()
+                    .filter { if (todayEpochDay > 0L) it.decayTier(todayEpochDay) != MemoryDecayTier.EXPIRED else true }
+                    .take(6)
+                if (memories.isNotEmpty()) {
+                    appendLine("  ТЕКУЩИЕ ЗАМЕТКИ:")
+                    memories.forEach { m ->
+                        val tk = m.topicKey.ifBlank { "-" }
+                        val safeTitle = if (anonymize) {
+                            PromptAnonymizer.anonymizeText(m.title, profile.fullName, profile.groupCode)
+                        } else {
+                            m.title
+                        }
+                        appendLine("  * id=${m.id} | topic=$tk | ${m.category.name} | «${safeTitle.take(60)}»")
+                    }
+                }
+            }
+            val generalMemories = memoryBySubjectId[null].orEmpty()
+                .filter { if (todayEpochDay > 0L) it.decayTier(todayEpochDay) != MemoryDecayTier.EXPIRED else true }
+                .take(5)
+            if (generalMemories.isNotEmpty()) {
+                appendLine("- ОБЩИЕ ЗАМЕТКИ (subjectId=null):")
+                generalMemories.forEach { m ->
+                    val tk = m.topicKey.ifBlank { "-" }
+                    val safeTitle = if (anonymize) {
+                        PromptAnonymizer.anonymizeText(m.title, profile.fullName, profile.groupCode)
+                    } else {
+                        m.title
+                    }
+                    appendLine("  * id=${m.id} | topic=$tk | «${safeTitle.take(60)}»")
+                }
             }
             appendLine()
             appendLine("=== СООБЩЕНИЕ / ВБРОС ===")

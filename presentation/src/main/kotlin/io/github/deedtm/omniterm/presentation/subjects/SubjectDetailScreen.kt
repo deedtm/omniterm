@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,13 +33,19 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -78,26 +85,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.deedtm.omniterm.core.time.DateTimeUtils
 import io.github.deedtm.omniterm.designsystem.components.CellColorStatusBadge
 import io.github.deedtm.omniterm.designsystem.components.EmptyStateCard
 import io.github.deedtm.omniterm.designsystem.components.ExpressiveSegmentedTabs
 import io.github.deedtm.omniterm.designsystem.components.GroupPercentileBar
+import io.github.deedtm.omniterm.designsystem.components.ScoreHistoryChart
 import io.github.deedtm.omniterm.designsystem.components.SectionHeader
-import io.github.deedtm.omniterm.domain.engine.DefaultBlueprintSynthesizer
+import io.github.deedtm.omniterm.designsystem.theme.LocalSemanticColors
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.CourseImportance
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.CourseScoringMode
 import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.CourseWidgetType
 import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
 import io.github.deedtm.omniterm.domain.model.MetricPaceForecast
 import io.github.deedtm.omniterm.domain.model.PaceStatus
 import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.SourceType
 import io.github.deedtm.omniterm.domain.model.StudyChecklistItem
 import io.github.deedtm.omniterm.domain.model.Subject
-import io.github.deedtm.omniterm.domain.model.SubjectFactKind
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.model.SubjectMetric
+import io.github.deedtm.omniterm.domain.model.SyncStatus
 import io.github.deedtm.omniterm.domain.model.TaskRetakePolicy
 import io.github.deedtm.omniterm.domain.model.TaskStatus
 import io.github.deedtm.omniterm.presentation.components.formatEpochDayWithCountdown
@@ -138,7 +151,10 @@ fun SubjectDetailScreen(
     var showRefineDialog by remember { mutableStateOf(false) }
     var showTelegramBindDialog by remember { mutableStateOf(false) }
     var editingMetric by remember { mutableStateOf<SubjectMetric?>(null) }
+    var deletingMetric by remember { mutableStateOf<SubjectMetric?>(null) }
+    var deletingSource by remember { mutableStateOf<DataSource?>(null) }
     var mappingEditSource by remember { mutableStateOf<DataSource?>(null) }
+    var selectedRosterSheet by remember { mutableStateOf<GroupRosterSnapshot?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -217,10 +233,10 @@ fun SubjectDetailScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            val tabs = listOf("Обзор", "Источники", "Правила")
+            val tabs = listOf("Обзор", "Источники")
             ExpressiveSegmentedTabs(
                 tabs = tabs,
-                selectedIndex = selectedTab,
+                selectedIndex = selectedTab.coerceIn(0, 1),
                 onSelect = { selectedTab = it },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
@@ -234,15 +250,21 @@ fun SubjectDetailScreen(
                         showMetricDialog = true
                     },
                     onAdjustMetric = viewModel::adjustMetricManual,
-                    onDeleteMetric = viewModel::deleteMetric,
+                    onDeleteMetric = { m -> deletingMetric = m },
+                    onAddTask = { showAddDeadlineDialog = true },
+                    onToggleTask = viewModel::toggleTask,
                     onDeleteTask = viewModel::deleteTask,
                     onOpenSourcesTab = { selectedTab = 1 },
+                    onSetLifecycle = viewModel::setLifecycleStatus,
                     onSetManualTemperature = viewModel::setManualTemperature,
-                    onResolveFact = viewModel::resolveOrDeleteFact,
-                    onOpenTelegramBindings = { showTelegramBindDialog = true },
+                    onOpenGroupRoster = { selectedRosterSheet = it },
+                    onToggleMemoryPin = viewModel::toggleMemoryPinned,
+                    onResolveMemory = viewModel::resolveMemory,
+                    onDeleteMemory = viewModel::deleteMemory,
+                    onSaveRules = { imp, fmt, notes -> viewModel.saveRules(imp, fmt, notes, silent = true) },
                 )
 
-                1 -> SourcesTab(
+                else -> SourcesTab(
                     state = state,
                     onAddUrl = { showAddUrlDialog = true },
                     onAddNote = { showAddNoteDialog = true },
@@ -260,12 +282,8 @@ fun SubjectDetailScreen(
                     onSelectTab = viewModel::selectTabAndSync,
                     onEditMapping = { mappingEditSource = it },
                     onNormalizeWithAi = { srcId -> viewModel.normalizeMaterial(srcId, null, null) },
-                    onDeleteSource = viewModel::deleteSource,
-                )
-
-                else -> RulesTab(
-                    subject = state.subject,
-                    onSave = { imp, fmt, notes -> viewModel.saveRules(imp, fmt, notes, silent = true) },
+                    onDeleteSource = { src -> deletingSource = src },
+                    onOpenTelegramBindings = { showTelegramBindDialog = true },
                 )
             }
         }
@@ -282,16 +300,19 @@ fun SubjectDetailScreen(
         )
     }
 
-    if (showRefineDialog && state.subject != null) {
-        RefineBlueprintDialog(
-            subjectName = state.subject!!.name,
-            currentSummary = state.effectiveBlueprint.gradingSummary,
-            onDismiss = { showRefineDialog = false },
-            onConfirm = { instruction ->
-                showRefineDialog = false
-                viewModel.compileBlueprintWithAi(instruction, null, null)
-            },
-        )
+    if (showRefineDialog) {
+        val currentSubj = state.subject
+        if (currentSubj != null) {
+            RefineBlueprintDialog(
+                subjectName = currentSubj.name,
+                currentSummary = state.effectiveBlueprint.gradingSummary,
+                onDismiss = { showRefineDialog = false },
+                onConfirm = { instruction ->
+                    showRefineDialog = false
+                    viewModel.compileBlueprintWithAi(instruction, null, null)
+                },
+            )
+        }
     }
 
     if (showTelegramBindDialog) {
@@ -402,6 +423,7 @@ fun SubjectDetailScreen(
         SchemaMappingEditorDialog(
             source = src,
             initialMapping = existing,
+            availableColumns = state.availableColumnsBySourceId[src.id].orEmpty(),
             onDismiss = { mappingEditSource = null },
             onSaveManual = { updated ->
                 viewModel.saveManualSchemaMapping(src.id, updated)
@@ -410,6 +432,55 @@ fun SubjectDetailScreen(
             onTriggerAiInfer = {
                 mappingEditSource = null
                 viewModel.runAiSchemaInference(src.id, null, null)
+            },
+        )
+    }
+
+    selectedRosterSheet?.let { roster ->
+        GroupPerformanceSheet(
+            roster = roster,
+            onDismiss = { selectedRosterSheet = null },
+        )
+    }
+
+    deletingMetric?.let { m ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deletingMetric = null },
+            title = { Text("Удалить метрику?") },
+            text = { Text("Метрика «${m.title}» будет удалена.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteMetric(m.id)
+                        deletingMetric = null
+                    },
+                ) { Text("Удалить", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingMetric = null }) {
+                    Text("Отмена", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
+    deletingSource?.let { src ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deletingSource = null },
+            title = { Text("Удалить источник?") },
+            text = { Text("Источник «${src.title}» и его синхронизированные баллы будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteSource(src.id)
+                        deletingSource = null
+                    },
+                ) { Text("Удалить", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSource = null }) {
+                    Text("Отмена", maxLines = 1, softWrap = false)
+                }
             },
         )
     }
@@ -422,20 +493,28 @@ private fun OverviewTab(
     onCompileWithAi: () -> Unit,
     onEditMetric: (SubjectMetric) -> Unit,
     onAdjustMetric: (SubjectMetric, Double) -> Unit,
-    onDeleteMetric: (String) -> Unit,
+    onDeleteMetric: (SubjectMetric) -> Unit,
+    onAddTask: () -> Unit,
+    onToggleTask: (StudyChecklistItem) -> Unit,
     onDeleteTask: (String) -> Unit,
     onOpenSourcesTab: () -> Unit,
+    onSetLifecycle: (CourseLifecycleStatus) -> Unit,
     onSetManualTemperature: (CourseTemperature?) -> Unit,
-    onResolveFact: (String) -> Unit,
-    onOpenTelegramBindings: () -> Unit,
+    onOpenGroupRoster: (GroupRosterSnapshot) -> Unit,
+    onToggleMemoryPin: (SubjectMemoryEntry) -> Unit,
+    onResolveMemory: (String) -> Unit,
+    onDeleteMemory: (String) -> Unit,
+    onSaveRules: (CourseImportance, AssessmentFormat, String) -> Unit,
 ) {
     val todayEpochDay = remember { LocalDate.now().toEpochDay() }
     val blueprint = state.effectiveBlueprint
     val visibleWidgets = remember(blueprint) { blueprint.widgets.filter { it.visible } }
+    var expandMemories by remember { mutableStateOf(false) }
+    var expandRules by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "hdr_meta") {
@@ -458,110 +537,71 @@ private fun OverviewTab(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // 1-tap manual temperature override (Авто / Спокойно / Внимание / Горит)
+                val currentLifecycle = state.subject?.rules?.lifecycleStatus ?: CourseLifecycleStatus.ACTIVE
                 val currentTemp = state.subject?.rules?.manualTemperature
+                var lifecycleMenuOpen by remember { mutableStateOf(false) }
+                var tempMenuOpen by remember { mutableStateOf(false) }
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    FilterChip(
-                        selected = currentTemp == null,
-                        onClick = { onSetManualTemperature(null) },
-                        label = { Text("Авто", maxLines = 1, softWrap = false) },
-                    )
-                    listOf(
-                        CourseTemperature.CALM,
-                        CourseTemperature.ATTENTION,
-                        CourseTemperature.BURNING,
-                    ).forEach { temp ->
+                    Box {
                         FilterChip(
-                            selected = currentTemp == temp,
-                            onClick = { onSetManualTemperature(temp) },
-                            label = { Text(temp.labelRu, maxLines = 1, softWrap = false) },
+                            selected = currentLifecycle != CourseLifecycleStatus.ACTIVE,
+                            onClick = { lifecycleMenuOpen = true },
+                            shape = CircleShape,
+                            trailingIcon = { Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(currentLifecycle.labelRu, maxLines = 1, softWrap = false) },
                         )
-                    }
-                }
-
-                if (state.allTelegramStreams.isNotEmpty()) {
-                    Surface(
-                        onClick = onOpenTelegramBindings,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        DropdownMenu(
+                            expanded = lifecycleMenuOpen,
+                            onDismissRequest = { lifecycleMenuOpen = false },
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Telegram-чаты курса",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = if (state.linkedTelegramStreams.isEmpty()) {
-                                        "Автоопределение (нажмите, чтобы привязать)"
-                                    } else {
-                                        state.linkedTelegramStreams.joinToString(", ") { it.displayTitle }
+                            CourseLifecycleStatus.entries.forEach { lc ->
+                                DropdownMenuItem(
+                                    text = { Text(lc.labelRu) },
+                                    onClick = {
+                                        lifecycleMenuOpen = false
+                                        onSetLifecycle(lc)
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(
-                                text = "Изменить",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
                         }
                     }
-                }
 
-                if (!state.isBlueprintAiCompiled &&
-                    (state.sources.isNotEmpty() || state.subject?.rules?.freeformNotes?.isNotBlank() == true)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Настроить курс с ИИ",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "ИИ разберёт вкладки таблицы, пороги, барьеры и формат сдачи",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Button(
-                                onClick = onCompileWithAi,
-                                enabled = !state.isBusy && !state.isAiBusy,
+                    if (currentLifecycle != CourseLifecycleStatus.COMPLETED) {
+                        Box {
+                            FilterChip(
+                                selected = currentTemp != null,
+                                onClick = { tempMenuOpen = true },
                                 shape = CircleShape,
+                                trailingIcon = { Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(currentTemp?.labelRu ?: "Приоритет: Авто", maxLines = 1, softWrap = false) },
+                            )
+                            DropdownMenu(
+                                expanded = tempMenuOpen,
+                                onDismissRequest = { tempMenuOpen = false },
                             ) {
-                                Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Настроить", maxLines = 1, softWrap = false)
+                                DropdownMenuItem(
+                                    text = { Text("Авто (ИИ)") },
+                                    onClick = {
+                                        tempMenuOpen = false
+                                        onSetManualTemperature(null)
+                                    },
+                                )
+                                listOf(
+                                    CourseTemperature.CALM,
+                                    CourseTemperature.ATTENTION,
+                                    CourseTemperature.BURNING,
+                                ).forEach { temp ->
+                                    DropdownMenuItem(
+                                        text = { Text(temp.labelRu) },
+                                        onClick = {
+                                            tempMenuOpen = false
+                                            onSetManualTemperature(temp)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -580,191 +620,327 @@ private fun OverviewTab(
                     onAction = onOpenSourcesTab,
                 )
             }
-            return@LazyColumn
-        }
-
-        visibleWidgets.forEach { widget ->
-            when (widget.type) {
-                CourseWidgetType.STATUS -> {
-                    val gradeSheets = state.grades.filter { it.syllabusRowsSummary.isEmpty() }
-                    if (gradeSheets.isEmpty() || blueprint.scoringMode == CourseScoringMode.EXAM_ONLY) {
-                        item(key = "w_status_exam") {
-                            ExamOnlyStatusCard(
-                                subject = state.subject,
-                                blueprint = blueprint,
-                                materialsCount = state.materials.size,
-                                sourcesCount = state.sources.size,
-                            )
-                        }
-                    } else {
-                        items(gradeSheets, key = { "w_status_${it.sourceId}" }) { grade ->
-                            StatusGradeCard(
-                                grade = grade,
-                                blueprint = blueprint,
-                                showPeerComparison = widget.showPeerComparison && blueprint.urgencyPolicy.trackPeerComparison,
-                            )
-                        }
-                    }
-                }
-
-                CourseWidgetType.PACE_BARRIERS -> {
-                    if (state.metrics.isNotEmpty()) {
-                        item(key = "w_pace_hdr") {
-                            SectionHeader(title = widget.type.defaultTitleRu)
-                        }
-                        items(state.metrics, key = { "m_${it.id}" }) { m ->
-                            MetricCard(
-                                metric = m,
-                                forecast = state.metricForecasts[m.id],
-                                onEdit = { onEditMetric(m) },
-                                onAdjust = { delta -> onAdjustMetric(m, delta) },
-                                onDelete = { onDeleteMetric(m.id) },
-                            )
-                        }
-                    }
-                }
-
-                CourseWidgetType.OPEN_TASKS -> {
-                    val laggingTasks = state.grades.flatMap { g ->
-                        g.taskComparisons.filter {
-                            it.isLaggingBehindGroup &&
-                                !it.isExpired &&
-                                it.retakePolicy != TaskRetakePolicy.CONTINUOUS_POOL
-                        }.map { g.sourceTitle to it }
-                    }
-                    if (laggingTasks.isNotEmpty()) {
-                        item(key = "w_open_tasks") {
-                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "К сдаче (${laggingTasks.size})",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.error,
-                                        maxLines = 1,
-                                    )
-                                    laggingTasks.take(8).forEach { (_, task) ->
-                                        val pct = (task.groupCompletionRate * 100f).roundToInt()
-                                        val mine = task.studentRawValue.ifBlank { "пусто" }
-                                        val delayStr = task.inferredDelayWeeks?.let { " · нед. ${it + 1}" }.orEmpty()
-                                        val hint = if (task.cellColorText.isNotBlank()) {
-                                            "${task.cellColorText}$delayStr"
-                                        } else {
-                                            "сдали $pct% · у нас «$mine»$delayStr"
-                                        }
-                                        Text(
-                                            text = "• ${task.taskTitle} ($hint)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
+        } else {
+            visibleWidgets.forEach { widget ->
+                when (widget.type) {
+                    CourseWidgetType.STATUS -> {
+                        val gradeSheets = state.grades.filter { it.syllabusRowsSummary.isEmpty() }
+                        if (gradeSheets.isEmpty() || blueprint.scoringMode == CourseScoringMode.EXAM_ONLY) {
+                            item(key = "w_status_exam") {
+                                ExamOnlyStatusCard(
+                                    subject = state.subject,
+                                    blueprint = blueprint,
+                                    materialsCount = state.materials.size,
+                                    sourcesCount = state.sources.size,
+                                )
+                            }
+                        } else {
+                            items(gradeSheets, key = { "w_status_${it.sourceId}" }) { grade ->
+                                StatusGradeCard(
+                                    grade = grade,
+                                    blueprint = blueprint,
+                                    history = state.gradeHistoryBySourceId[grade.sourceId].orEmpty(),
+                                    groupRoster = state.groupRostersBySourceId[grade.sourceId],
+                                    showPeerComparison = widget.showPeerComparison && blueprint.urgencyPolicy.trackPeerComparison,
+                                    onOpenGroupRoster = onOpenGroupRoster,
+                                )
                             }
                         }
                     }
-                }
 
-                CourseWidgetType.UPCOMING_EVENTS -> {
-                    val activeEvents = state.checklist.filter { it.status != TaskStatus.DONE }
-                    if (activeEvents.isNotEmpty()) {
-                        item(key = "w_dl_hdr") {
-                            SectionHeader(title = "${widget.type.defaultTitleRu} (${activeEvents.size})")
+                    CourseWidgetType.PACE_BARRIERS -> {
+                        if (state.metrics.isNotEmpty()) {
+                            item(key = "w_pace_hdr") {
+                                SectionHeader(title = widget.type.defaultTitleRu)
+                            }
+                            items(state.metrics, key = { "m_${it.id}" }) { m ->
+                                MetricCard(
+                                    metric = m,
+                                    forecast = state.metricForecasts[m.id],
+                                    onEdit = { onEditMetric(m) },
+                                    onAdjust = { delta -> onAdjustMetric(m, delta) },
+                                    onDelete = { onDeleteMetric(m) },
+                                )
+                            }
                         }
-                        items(activeEvents, key = { "cl_${it.id}" }) { item ->
-                            val daysStr = item.dueEpochDay?.let { due ->
-                                val diff = (due - todayEpochDay).toInt()
-                                when {
-                                    diff < 0 -> "просрочено ${-diff} д."
-                                    diff == 0 -> "сегодня"
-                                    diff == 1 -> "завтра"
-                                    else -> "через $diff д."
-                                }
-                            }.orEmpty()
-                            val penaltyStr = if (item.hasLatePenalty) " · штраф" else ""
+                    }
 
-                            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    CourseWidgetType.OPEN_TASKS -> {
+                        val laggingTasks = state.grades.flatMap { g ->
+                            g.taskComparisons.filter {
+                                it.isLaggingBehindGroup &&
+                                    !it.isExpired &&
+                                    it.retakePolicy != TaskRetakePolicy.CONTINUOUS_POOL
+                            }.map { g.sourceTitle to it }
+                        }
+                        if (laggingTasks.isNotEmpty()) {
+                            item(key = "w_open_tasks") {
+                                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Text(
-                                            item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
+                                            text = "К сдаче (${laggingTasks.size})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.error,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            listOf(item.kind.labelRu, daysStr).filter { it.isNotBlank() }.joinToString(" · ") + penaltyStr,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (item.hasLatePenalty) {
-                                                MaterialTheme.colorScheme.error
+                                        laggingTasks.take(8).forEach { (_, task) ->
+                                            val pct = (task.groupCompletionRate * 100f).roundToInt()
+                                            val mine = task.studentRawValue.ifBlank { "пусто" }
+                                            val delayStr = task.inferredDelayWeeks?.let { " · нед. ${it + 1}" }.orEmpty()
+                                            val hint = if (task.cellColorText.isNotBlank()) {
+                                                "${task.cellColorText}$delayStr"
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteTask(item.id) }) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Убрать")
+                                                "сдали $pct% · у нас «$mine»$delayStr"
+                                            }
+                                            Text(
+                                                text = "• ${task.taskTitle} ($hint)",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    CourseWidgetType.UPCOMING_EVENTS -> Unit
+                }
+            }
+        }
+
+        // Unified tasks / deadlines section with + Добавить (always visible even for empty courses)
+        item(key = "tasks_hdr") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Задачи и дедлайны (${state.checklist.count { it.status != TaskStatus.DONE }})",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                TextButton(onClick = onAddTask) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Добавить", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        if (state.checklist.isNotEmpty()) {
+            items(state.checklist, key = { "cl_${it.id}" }) { item ->
+                val daysStr = item.dueEpochDay?.let { due ->
+                    val diff = (due - todayEpochDay).toInt()
+                    when {
+                        diff < 0 -> "просрочено ${-diff} д."
+                        diff == 0 -> "сегодня"
+                        diff == 1 -> "завтра"
+                        else -> "через $diff д."
+                    }
+                }.orEmpty()
+                val penaltyStr = if (item.hasLatePenalty) " · штраф" else ""
+                val isDone = item.status == TaskStatus.DONE
+
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = isDone,
+                            onCheckedChange = { onToggleTask(item) },
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                listOf(item.kind.labelRu, daysStr).filter { it.isNotBlank() }.joinToString(" · ") + penaltyStr,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (item.hasLatePenalty && !isDone) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                        IconButton(onClick = { onDeleteTask(item.id) }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Убрать")
                         }
                     }
                 }
             }
         }
 
-        val activeFacts = state.subject?.rules?.activeFacts.orEmpty().filter { !it.resolved }
-        if (activeFacts.isNotEmpty()) {
-            item(key = "w_facts_hdr") {
-                SectionHeader(title = "Факты и результаты (${activeFacts.size})")
-            }
-            items(activeFacts, key = { "fact_${it.id}" }) { fact ->
+        // Collapsed-by-default "Заметки и контекст (N)"
+        if (state.memories.isNotEmpty()) {
+            item(key = "memories_card") {
+                val today = remember { DateTimeUtils.currentEpochDay() }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandMemories = !expandMemories }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Заметки и контекст (${state.memories.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Icon(
+                                imageVector = if (expandMemories) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        AnimatedVisibility(visible = expandMemories) {
+                            Column(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.memories.forEach { entry ->
+                                    val tier = entry.decayTier(today)
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "${entry.category.labelRu} · ${tier.labelRu}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                )
+                                                Text(
+                                                    text = entry.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (entry.detail.isNotBlank()) {
+                                                    Text(
+                                                        text = entry.detail,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            var memMenuOpen by remember(entry.id) { mutableStateOf(false) }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { memMenuOpen = true },
+                                                    modifier = Modifier.size(48.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.MoreVert,
+                                                        contentDescription = "Действия с заметкой",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = memMenuOpen,
+                                                    onDismissRequest = { memMenuOpen = false },
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                                contentDescription = null,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            memMenuOpen = false
+                                                            onToggleMemoryPin(entry)
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Закрыть") },
+                                                        leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
+                                                        onClick = {
+                                                            memMenuOpen = false
+                                                            onResolveMemory(entry.id)
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                        onClick = {
+                                                            memMenuOpen = false
+                                                            onDeleteMemory(entry.id)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsed-by-default "Правила курса" (replaces 3rd tab)
+        item(key = "rules_card") {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .clickable { expandRules = !expandRules }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = fact.kind.labelRu,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = fact.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (fact.summary.isNotBlank()) {
-                                Text(
-                                    text = fact.summary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        IconButton(onClick = { onResolveFact(fact.id) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Убрать факт")
-                        }
+                        Text(
+                            text = "Правила курса",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Icon(
+                            imageVector = if (expandRules) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    AnimatedVisibility(visible = expandRules) {
+                        RulesTab(
+                            subject = state.subject,
+                            onSave = onSaveRules,
+                            embedded = true,
+                        )
                     }
                 }
             }
@@ -822,7 +998,10 @@ private fun ExamOnlyStatusCard(
 private fun StatusGradeCard(
     grade: io.github.deedtm.omniterm.domain.model.CanonicalGradeSummary,
     blueprint: io.github.deedtm.omniterm.domain.model.CourseBlueprint,
+    history: List<GradeHistoryPoint>,
+    groupRoster: GroupRosterSnapshot?,
     showPeerComparison: Boolean,
+    onOpenGroupRoster: (GroupRosterSnapshot) -> Unit,
 ) {
     val isColorMode = blueprint.scoringMode == CourseScoringMode.COLOR || grade.usesColorBasedGrading
     Surface(
@@ -831,12 +1010,31 @@ private fun StatusGradeCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                grade.sourceTitle,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    grade.sourceTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (groupRoster != null && groupRoster.peers.isNotEmpty()) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { onOpenGroupRoster(groupRoster) },
+                        shape = CircleShape,
+                        leadingIcon = { Icon(Icons.Outlined.Group, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = {
+                            val rankStr = groupRoster.currentUserRank?.let { "#$it/${groupRoster.rankedCount}" } ?: "${groupRoster.peers.size}"
+                            Text("Группа $rankStr", maxLines = 1, softWrap = false)
+                        },
+                    )
+                }
+            }
 
             if (grade.matchedStudentDisplay.isBlank()) {
                 Text(
@@ -879,15 +1077,26 @@ private fun StatusGradeCard(
                     )
                 }
                 if (showPeerComparison && (grade.studentScore != null || grade.groupPeerCount > 0)) {
-                    GroupPercentileBar(
-                        studentPercentile = grade.studentPercentile,
-                        studentScore = grade.studentScore,
-                        groupMedian = grade.groupMedian,
-                        groupMax = grade.groupMax,
-                        groupCode = grade.matchedGroup,
-                        peerCount = grade.groupPeerCount,
-                    )
+                    val clickMod = if (groupRoster != null && groupRoster.peers.isNotEmpty()) {
+                        Modifier.clickable { onOpenGroupRoster(groupRoster) }
+                    } else {
+                        Modifier
+                    }
+                    androidx.compose.foundation.layout.Box(modifier = clickMod) {
+                        GroupPercentileBar(
+                            studentPercentile = grade.studentPercentile,
+                            studentScore = grade.studentScore,
+                            groupMedian = grade.groupMedian,
+                            groupMax = grade.groupMax,
+                            groupCode = grade.matchedGroup,
+                            peerCount = grade.groupPeerCount,
+                        )
+                    }
                 }
+            }
+
+            if (history.size >= 2) {
+                ScoreHistoryChart(points = history)
             }
 
             val noteText = grade.aiSummaryNote.ifBlank { blueprint.gradingSummary }
@@ -992,14 +1201,14 @@ private fun MetricCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onAdjust(-1.0) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Remove, contentDescription = "-1", modifier = Modifier.size(16.dp))
+                IconButton(onClick = { onAdjust(-1.0) }) {
+                    Icon(Icons.Outlined.Remove, contentDescription = "Уменьшить ${metric.title} на 1", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = { onAdjust(1.0) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Add, contentDescription = "+1", modifier = Modifier.size(16.dp))
+                IconButton(onClick = { onAdjust(1.0) }) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Увеличить ${metric.title} на 1", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", modifier = Modifier.size(18.dp))
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить ${metric.title}", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -1016,7 +1225,8 @@ private fun SourcesTab(
     onSelectTab: (DataSource, String) -> Unit,
     onEditMapping: (DataSource) -> Unit,
     onNormalizeWithAi: (String) -> Unit,
-    onDeleteSource: (String) -> Unit,
+    onDeleteSource: (DataSource) -> Unit,
+    onOpenTelegramBindings: () -> Unit,
 ) {
     val materialsBySource = state.materials.associateBy { it.sourceId }
 
@@ -1026,21 +1236,65 @@ private fun SourcesTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onAddUrl, shape = CircleShape, modifier = Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                val compactPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                Button(onClick = onAddUrl, shape = CircleShape, contentPadding = compactPadding, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Outlined.Link, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Ссылка", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(onClick = onPickLocalFile, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onPickLocalFile, shape = CircleShape, contentPadding = compactPadding, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Outlined.FileOpen, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Файл", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(onClick = onAddNote, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onAddNote, shape = CircleShape, contentPadding = compactPadding, modifier = Modifier.weight(1f)) {
                     Icon(Icons.AutoMirrored.Outlined.Notes, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Текст", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        if (state.allTelegramStreams.isNotEmpty()) {
+            item(key = "tg_bindings") {
+                Surface(
+                    onClick = onOpenTelegramBindings,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Telegram-чаты курса",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = if (state.linkedTelegramStreams.isEmpty()) {
+                                    "Автоопределение (нажмите, чтобы привязать)"
+                                } else {
+                                    state.linkedTelegramStreams.joinToString(", ") { it.displayTitle }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "Изменить",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }
@@ -1076,9 +1330,13 @@ private fun SourcesTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "${source.type.labelRu} · ${source.syncStatus.name}",
+                                    "${source.type.labelRu} · ${syncStatusLabelRu(source.syncStatus)}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (source.syncStatus == SyncStatus.ERROR) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1086,8 +1344,8 @@ private fun SourcesTab(
                             IconButton(onClick = { onSyncSource(source.id) }) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "Обновить")
                             }
-                            IconButton(onClick = { onDeleteSource(source.id) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить")
+                            IconButton(onClick = { onDeleteSource(source) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить ${source.title}")
                             }
                         }
 
@@ -1160,12 +1418,13 @@ private fun SourcesTab(
 private fun RulesTab(
     subject: Subject?,
     onSave: (CourseImportance, AssessmentFormat, String) -> Unit,
+    embedded: Boolean = false,
 ) {
     if (subject == null) return
 
-    var importance by remember(subject.id) { mutableStateOf(subject.rules.importance) }
-    var assessmentFormat by remember(subject.id) { mutableStateOf(subject.effectiveAssessmentFormat) }
-    var freeform by remember(subject.id) { mutableStateOf(subject.rules.freeformNotes) }
+    var importance by remember(subject.id, subject.rules.importance) { mutableStateOf(subject.rules.importance) }
+    var assessmentFormat by remember(subject.id, subject.effectiveAssessmentFormat) { mutableStateOf(subject.effectiveAssessmentFormat) }
+    var freeform by remember(subject.id, subject.rules.freeformNotes) { mutableStateOf(subject.rules.freeformNotes) }
 
     LaunchedEffect(subject.id, importance, assessmentFormat, freeform) {
         val changed = importance != subject.rules.importance ||
@@ -1177,11 +1436,19 @@ private fun RulesTab(
         }
     }
 
-    Column(
-        modifier = Modifier
+    val colModifier = if (embedded) {
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+    } else {
+        Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(16.dp)
+    }
+
+    Column(
+        modifier = colModifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Формат сдачи", style = MaterialTheme.typography.titleMedium)
@@ -1223,6 +1490,14 @@ private fun RulesTab(
     }
 }
 
+private fun syncStatusLabelRu(status: SyncStatus): String = when (status) {
+    SyncStatus.NEVER_SYNCED -> "Не обновлялся"
+    SyncStatus.SYNCING -> "Обновляется..."
+    SyncStatus.SYNCED -> "Обновлён"
+    SyncStatus.NEEDS_SCHEMA_REVIEW -> "Нужна проверка колонок"
+    SyncStatus.ERROR -> "Ошибка"
+}
+
 private fun formatNum(value: Double): String {
     return if (abs(value - value.toLong()) < 0.05) {
         value.roundToInt().toString()
@@ -1232,11 +1507,14 @@ private fun formatNum(value: Double): String {
 }
 
 private fun resolveDisplayName(context: Context, uri: Uri): String? {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) return cursor.getString(idx)
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else {
+                null
+            }
         }
-    }
-    return uri.lastPathSegment
+    }.getOrNull() ?: uri.lastPathSegment
 }

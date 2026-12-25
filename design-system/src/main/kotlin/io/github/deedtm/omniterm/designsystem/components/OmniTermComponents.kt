@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -114,6 +119,7 @@ fun UrgencyPill(
         SubjectHealth.BEHIND -> Triple(sem.behind, sem.behindContainer, Icons.AutoMirrored.Outlined.TrendingDown)
         SubjectHealth.ON_TRACK -> Triple(sem.onTrack, sem.onTrackContainer, Icons.Outlined.CheckCircleOutline)
         SubjectHealth.AHEAD -> Triple(sem.ahead, sem.aheadContainer, Icons.AutoMirrored.Outlined.TrendingUp)
+        SubjectHealth.COMPLETED -> Triple(sem.completed, sem.completedContainer, Icons.Outlined.CheckCircleOutline)
     }
     Surface(
         modifier = modifier,
@@ -471,11 +477,13 @@ fun ExpressiveHeroStatusCard(
     expandedContent: (@Composable () -> Unit)? = null,
 ) {
     val sem = LocalSemanticColors.current
-    val (fg, bg) = when (temperature) {
-        CourseTemperature.BURNING -> sem.critical to sem.criticalContainer
-        CourseTemperature.ATTENTION -> sem.behind to sem.behindContainer
-        CourseTemperature.CALM -> sem.ahead to sem.aheadContainer
+    val accent = when (temperature) {
+        CourseTemperature.BURNING -> sem.critical
+        CourseTemperature.ATTENTION -> sem.behind
+        CourseTemperature.CALM -> sem.ahead
     }
+    val fg = MaterialTheme.colorScheme.onSurface
+    val bg = MaterialTheme.colorScheme.surfaceContainerLow
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -497,8 +505,8 @@ fun ExpressiveHeroStatusCard(
         ) {
             if (badgeText.isNotBlank()) {
                 Surface(
-                    color = fg.copy(alpha = 0.14f),
-                    contentColor = fg,
+                    color = accent.copy(alpha = 0.14f),
+                    contentColor = accent,
                     shape = CircleShape,
                 ) {
                     Text(
@@ -582,13 +590,19 @@ fun ExpressiveSegmentedTabs(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
+                .padding(4.dp)
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             tabs.forEachIndexed { idx, label ->
                 val active = idx == selectedIndex
                 Surface(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            selected = active
+                            role = Role.Tab
+                        },
                     onClick = { onSelect(idx) },
                     shape = CircleShape,
                     color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,

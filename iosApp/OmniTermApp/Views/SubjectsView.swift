@@ -6,6 +6,10 @@ struct SubjectsView: View {
     @Environment(AppStore.self) private var store
     @State private var showAddSubjectSheet = false
     @State private var showImportScheduleSheet = false
+    @State private var showGeneralNotesSheet = false
+    @State private var showCompleted = false
+    @State private var deepLinkSubject: Subject? = nil
+    @State private var showDeepLinkSubject = false
     @State private var searchText = ""
 
     private var filteredStatuses: [DashboardSubjectStatus] {
@@ -14,6 +18,18 @@ struct SubjectsView: View {
             return all
         }
         return all.filter { $0.subject.name.localizedCaseInsensitiveContains(searchText) }
+    }
+
+    private var sourceCountsBySubject: [String: Int] {
+        Dictionary(grouping: store.allSources, by: \.subjectId).mapValues(\.count)
+    }
+
+    private var completedSubjects: [Subject] {
+        let list = store.dashboard.completedSubjects.map(\.subject)
+        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return list
+        }
+        return list.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
     var body: some View {
@@ -62,8 +78,7 @@ struct SubjectsView: View {
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
                                             }
-                                            let srcCount = store.allSources.filter { $0.subjectId == status.subject.id }.count
-                                            if srcCount > 0 {
+                                            if let srcCount = sourceCountsBySubject[status.subject.id], srcCount > 0 {
                                                 Text("· ист: \(srcCount)")
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
@@ -84,19 +99,65 @@ struct SubjectsView: View {
                                 } label: {
                                     Label("Удалить", systemImage: "trash")
                                 }
+                                Button {
+                                    Task {
+                                        await store.runAction {
+                                            try await store.bridge.setCourseLifecycleStatus(
+                                                subjectId: status.subject.id,
+                                                status: .completed,
+                                                finalResultLabel: ""
+                                            )
+                                        }
+                                    }
+                                } label: {
+                                    Label("Сдан", systemImage: "checkmark.seal")
+                                }
+                                .tint(OmniCalmPalette.completed)
+                            }
+                        }
+
+                        if !completedSubjects.isEmpty {
+                            Section {
+                                DisclosureGroup("Завершённые (\(completedSubjects.count))", isExpanded: $showCompleted) {
+                                    ForEach(completedSubjects, id: \.id) { subj in
+                                        NavigationLink {
+                                            SubjectDetailView(subject: subj)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    .fill(OmniCalmPalette.completed)
+                                                    .frame(width: 5, height: 32)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(subj.name).font(.subheadline.weight(.medium))
+                                                    Text(subj.rules.finalResultLabel.isEmpty ? "Сдан" : subj.rules.finalResultLabel)
+                                                        .font(.caption)
+                                                        .foregroundStyle(OmniCalmPalette.completed)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .searchable(text: $searchText, prompt: "Поиск предмета")
+                    .contentMargins(.bottom, 88, for: .scrollContent)
+                    .searchable(text: $searchText, prompt: "Поиск курса")
                     .refreshable {
                         await store.syncAllSources()
                     }
                 }
             }
-            .navigationTitle("Предметы")
+            .navigationTitle("Курсы")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showGeneralNotesSheet = true
+                    } label: {
+                        Image(systemName: store.generalMemories.isEmpty ? "bookmark" : "bookmark.fill")
+                    }
+                    .accessibilityLabel("Общие заметки")
+
                     Button {
                         Task { await store.syncAllSources() }
                     } label: {
@@ -113,7 +174,7 @@ struct SubjectsView: View {
                         Button {
                             showAddSubjectSheet = true
                         } label: {
-                            Label("Новый предмет", systemImage: "plus")
+                            Label("Новый курс", systemImage: "plus")
                         }
                         Button {
                             showImportScheduleSheet = true
@@ -130,6 +191,22 @@ struct SubjectsView: View {
             }
             .sheet(isPresented: $showImportScheduleSheet) {
                 ImportScheduleSheet()
+            }
+            .sheet(isPresented: $showGeneralNotesSheet) {
+                GeneralMemoriesSheet()
+            }
+            .navigationDestination(isPresented: $showDeepLinkSubject) {
+                if let subj = deepLinkSubject {
+                    SubjectDetailView(subject: subj)
+                }
+            }
+            .task(id: "\(store.pendingSubjectId ?? "")_\(store.dashboard.subjects.count)") {
+                guard let nextId = store.pendingSubjectId, !store.dashboard.subjects.isEmpty else { return }
+                if let subj = store.dashboard.subjects.first(where: { $0.id == nextId }) {
+                    store.pendingSubjectId = nil
+                    deepLinkSubject = subj
+                    showDeepLinkSubject = true
+                }
             }
         }
     }
@@ -208,6 +285,8 @@ struct SubjectEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить") {
+                        guard !isSaving else { return }
+                        isSaving = true
                         Task { await save() }
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || isSaving)
@@ -231,7 +310,6 @@ struct SubjectEditorSheet: View {
     }
 
     private func save() async {
-        isSaving = true
         defer { isSaving = false }
         let examEpoch: KotlinLong? = hasExamDate ? KotlinLong(value: OmniDateFormat.epochDayFromDate(examDate)) : nil
         let days = selectedDays.sorted().map { KotlinInt(value: $0) }
@@ -278,6 +356,8 @@ struct ImportScheduleSheet: View {
 
                 Section {
                     Button {
+                        guard !isImporting else { return }
+                        isImporting = true
                         Task { await runImport() }
                     } label: {
                         HStack {
@@ -310,7 +390,6 @@ struct ImportScheduleSheet: View {
     }
 
     private func runImport() async {
-        isImporting = true
         defer { isImporting = false }
         let res = await store.runAction {
             try await store.bridge.importSubjectsFromSchedule(

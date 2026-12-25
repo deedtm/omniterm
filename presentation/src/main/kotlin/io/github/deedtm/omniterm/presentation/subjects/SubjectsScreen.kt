@@ -1,5 +1,6 @@
 package io.github.deedtm.omniterm.presentation.subjects
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,34 +10,45 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -51,11 +63,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.deedtm.omniterm.core.time.DateTimeUtils
 import io.github.deedtm.omniterm.designsystem.components.EmptyStateCard
 import io.github.deedtm.omniterm.designsystem.components.ExpressiveAvatarBadge
 import io.github.deedtm.omniterm.designsystem.components.SubjectIconCatalog
+import io.github.deedtm.omniterm.designsystem.theme.LocalSemanticColors
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
+import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
+import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.Subject
+import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.presentation.components.BatchExamDatesDialog
 import io.github.deedtm.omniterm.presentation.components.formatEpochDayRu
 import org.koin.androidx.compose.koinViewModel
@@ -69,13 +86,20 @@ fun SubjectsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
     var showImportScheduleDialog by remember { mutableStateOf(false) }
+    var showGeneralNotesSheet by remember { mutableStateOf(false) }
     var editingSubject by remember { mutableStateOf<Subject?>(null) }
+    var deletingSubject by remember { mutableStateOf<Subject?>(null) }
     var showBatchExamDialog by remember { mutableStateOf(false) }
+    var expandCompleted by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { snackbar.showSnackbar(it) }
     }
+
+    val activeSubjects = state.activeSubjects
+    val completedSubjects = state.completedSubjects
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -88,12 +112,18 @@ fun SubjectsScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Предметы",
+                            text = "Курсы",
                             style = MaterialTheme.typography.headlineMedium,
                         )
                         if (state.subjects.isNotEmpty()) {
+                            val sub = buildString {
+                                append("Активных: ${activeSubjects.size}")
+                                if (completedSubjects.isNotEmpty()) {
+                                    append(" · сдано: ${completedSubjects.size}")
+                                }
+                            }
                             Text(
-                                text = "${state.subjects.size} в семестре",
+                                text = sub,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -101,165 +131,146 @@ fun SubjectsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showGeneralNotesSheet = true }) {
+                        if (state.generalMemories.isNotEmpty()) {
+                            BadgedBox(
+                                badge = {
+                                    Badge { Text("${state.generalMemories.size}") }
+                                },
+                            ) {
+                                Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Общие заметки")
+                            }
+                        } else {
+                            Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Общие заметки")
+                        }
+                    }
                     FilledTonalIconButton(onClick = viewModel::syncAll, enabled = !state.isBusy) {
                         if (state.isBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Обновить все источники предметов")
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Обновить все источники")
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Box {
+                        FilledTonalIconButton(onClick = { showAddMenu = true }) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Добавить")
+                        }
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Новый курс") },
+                                leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                                onClick = {
+                                    showAddMenu = false
+                                    showAddDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Импорт расписания") },
+                                leadingIcon = { Icon(Icons.Outlined.Event, contentDescription = null) },
+                                onClick = {
+                                    showAddMenu = false
+                                    showImportScheduleDialog = true
+                                },
+                            )
+                            if (activeSubjects.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Настроить с ИИ") },
+                                    leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                                    enabled = !state.isBusy && !state.isAiBusy,
+                                    onClick = {
+                                        showAddMenu = false
+                                        viewModel.compileAllWithAi(null, null)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Даты экзаменов") },
+                                    leadingIcon = { Icon(Icons.Outlined.Event, contentDescription = null) },
+                                    onClick = {
+                                        showAddMenu = false
+                                        showBatchExamDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.width(8.dp))
                 },
             )
         },
-        floatingActionButton = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ExtendedFloatingActionButton(
-                    onClick = { showImportScheduleDialog = true },
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    icon = { Icon(Icons.Outlined.Event, contentDescription = null) },
-                    text = { Text("Расписание", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold) },
-                )
-                ExtendedFloatingActionButton(
-                    onClick = { showAddDialog = true },
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                    text = { Text("Курс", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) },
-                )
-            }
-        },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.subjects.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "Предметов пока нет",
-                        subtitle = "Вкинь расписание (скрин, .ics, .xlsx, голос или текст) — ИИ сам создаст курсы с правилами.",
+                        title = "Курсов пока нет",
+                        subtitle = "Вкинь расписание через «Вброс» или меню «+» — ИИ сам создаст предметы с правилами.",
                         actionLabel = "Настроить с ИИ",
                         onAction = viewModel::openAiSemesterSetup,
                     )
                 }
             } else {
-                item(key = "quick_actions_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = { viewModel.compileAllWithAi(null, null) },
-                            enabled = !state.isBusy && !state.isAiBusy,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Собрать ИИ", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                        FilledTonalButton(
-                            onClick = { showBatchExamDialog = true },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.Event, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Экзамены", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                itemsIndexed(activeSubjects, key = { _, s -> s.id }) { idx, subject ->
+                    SubjectListRow(
+                        idx = idx,
+                        subject = subject,
+                        sources = state.sourcesBySubject[subject.id].orEmpty(),
+                        onClick = { onOpenSubject(subject.id) },
+                        onEdit = { editingSubject = subject },
+                        onSetLifecycle = { status -> viewModel.setLifecycleStatus(subject, status) },
+                        onDelete = { deletingSubject = subject },
+                    )
                 }
 
-                itemsIndexed(state.subjects, key = { _, s -> s.id }) { idx, subject ->
-                    val sources = state.sourcesBySubject[subject.id].orEmpty()
-                    var menuOpen by remember(subject.id) { mutableStateOf(false) }
-                    val (badgeBg, badgeFg) = when (idx % 3) {
-                        0 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                        1 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-                        else -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-                    }
-                    val subjectIcon = remember(subject.id, subject.name, subject.rules.iconKey, subject.rules.freeformNotes) {
-                        SubjectIconCatalog.resolveIcon(subject)
-                    }
-
-                    Surface(
-                        onClick = { onOpenSubject(subject.id) },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                if (completedSubjects.isNotEmpty()) {
+                    item(key = "completed_header") {
+                        Surface(
+                            onClick = { expandCompleted = !expandCompleted },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            ExpressiveAvatarBadge(
-                                containerColor = badgeBg,
-                                contentColor = badgeFg,
-                                icon = subjectIcon,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = subject.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = "Завершённые (${completedSubjects.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = LocalSemanticColors.current.completed,
                                 )
-                                val goalPart = if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) {
-                                    "Зачёт"
-                                } else {
-                                    "Цель ${subject.targetGrade}"
-                                }
-                                val examPart = subject.examEpochDay?.let { " · экз. ${formatEpochDayRu(it)}" }.orEmpty()
-                                val srcPart = if (sources.isNotEmpty()) " · ист. ${sources.size}" else ""
-                                Text(
-                                    text = "$goalPart$examPart$srcPart",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Icon(
+                                    imageVector = if (expandCompleted) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Box {
-                                IconButton(onClick = { menuOpen = true }) {
-                                    Icon(
-                                        Icons.Outlined.MoreVert,
-                                        contentDescription = "Действия",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = menuOpen,
-                                    onDismissRequest = { menuOpen = false },
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Изменить") },
-                                        onClick = {
-                                            menuOpen = false
-                                            editingSubject = subject
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            menuOpen = false
-                                            viewModel.deleteSubject(subject.id)
-                                        },
+                        }
+                    }
+                    item(key = "completed_items") {
+                        AnimatedVisibility(visible = expandCompleted) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                completedSubjects.forEachIndexed { idx, subject ->
+                                    SubjectListRow(
+                                        idx = idx + activeSubjects.size,
+                                        subject = subject,
+                                        sources = state.sourcesBySubject[subject.id].orEmpty(),
+                                        onClick = { onOpenSubject(subject.id) },
+                                        onEdit = { editingSubject = subject },
+                                        onSetLifecycle = { status -> viewModel.setLifecycleStatus(subject, status) },
+                                        onDelete = { deletingSubject = subject },
                                     )
                                 }
                             }
@@ -268,6 +279,16 @@ fun SubjectsScreen(
                 }
             }
         }
+    }
+
+    if (showGeneralNotesSheet) {
+        GeneralMemoriesSheet(
+            entries = state.generalMemories,
+            onTogglePin = viewModel::toggleGeneralMemoryPinned,
+            onResolve = viewModel::resolveGeneralMemory,
+            onDelete = viewModel::deleteGeneralMemory,
+            onDismiss = { showGeneralNotesSheet = false },
+        )
     }
 
     if (showAddDialog) {
@@ -292,9 +313,30 @@ fun SubjectsScreen(
         )
     }
 
+    deletingSubject?.let { subj ->
+        AlertDialog(
+            onDismissRequest = { deletingSubject = null },
+            title = { Text("Удалить курс?") },
+            text = { Text("Курс «${subj.name}» и все его источники, метрики и заметки будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteSubject(subj.id)
+                        deletingSubject = null
+                    },
+                ) { Text("Удалить", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSubject = null }) {
+                    Text("Отмена", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
     if (showBatchExamDialog) {
         BatchExamDatesDialog(
-            subjects = state.subjects,
+            subjects = activeSubjects,
             onDismiss = { showBatchExamDialog = false },
             onApply = { updates ->
                 viewModel.applyBatchExamDates(updates)
@@ -316,5 +358,288 @@ fun SubjectsScreen(
                 viewModel.openScheduleFileInInbox(attachment)
             },
         )
+    }
+}
+
+@Composable
+private fun SubjectListRow(
+    idx: Int,
+    subject: Subject,
+    sources: List<DataSource>,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onSetLifecycle: (CourseLifecycleStatus) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember(subject.id) { mutableStateOf(false) }
+    val sem = LocalSemanticColors.current
+    val lifecycle = subject.rules.lifecycleStatus
+    val (badgeBg, badgeFg) = when {
+        lifecycle == CourseLifecycleStatus.COMPLETED -> sem.completedContainer to sem.completed
+        idx % 3 == 0 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        idx % 3 == 1 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+    }
+    val subjectIcon = remember(subject.id, subject.name, subject.rules.iconKey, subject.rules.freeformNotes) {
+        SubjectIconCatalog.resolveIcon(subject)
+    }
+
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExpressiveAvatarBadge(
+                containerColor = badgeBg,
+                contentColor = badgeFg,
+                icon = subjectIcon,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = subject.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val goalPart = when (lifecycle) {
+                    CourseLifecycleStatus.COMPLETED -> subject.rules.finalResultLabel.ifBlank { "Сдан" }
+                    CourseLifecycleStatus.RELAXED -> "Спокойный режим"
+                    CourseLifecycleStatus.ACTIVE -> if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) {
+                        "Зачёт"
+                    } else {
+                        "Цель ${subject.targetGrade}"
+                    }
+                }
+                val examPart = if (lifecycle != CourseLifecycleStatus.COMPLETED) {
+                    subject.examEpochDay?.let { " · экз. ${formatEpochDayRu(it)}" }.orEmpty()
+                } else {
+                    ""
+                }
+                val srcPart = if (sources.isNotEmpty()) " · ист. ${sources.size}" else ""
+                Text(
+                    text = "$goalPart$examPart$srcPart",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (lifecycle == CourseLifecycleStatus.COMPLETED) sem.completed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        contentDescription = "Действия",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Изменить") },
+                        onClick = {
+                            menuOpen = false
+                            onEdit()
+                        },
+                    )
+                    if (lifecycle != CourseLifecycleStatus.RELAXED && lifecycle != CourseLifecycleStatus.COMPLETED) {
+                        DropdownMenuItem(
+                            text = { Text("Спокойный режим") },
+                            onClick = {
+                                menuOpen = false
+                                onSetLifecycle(CourseLifecycleStatus.RELAXED)
+                            },
+                        )
+                    } else if (lifecycle == CourseLifecycleStatus.RELAXED) {
+                        DropdownMenuItem(
+                            text = { Text("Обычный режим") },
+                            onClick = {
+                                menuOpen = false
+                                onSetLifecycle(CourseLifecycleStatus.ACTIVE)
+                            },
+                        )
+                    }
+                    if (lifecycle != CourseLifecycleStatus.COMPLETED) {
+                        DropdownMenuItem(
+                            text = { Text("Завершить курс") },
+                            onClick = {
+                                menuOpen = false
+                                onSetLifecycle(CourseLifecycleStatus.COMPLETED)
+                            },
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Вернуть в работу") },
+                            onClick = {
+                                menuOpen = false
+                                onSetLifecycle(CourseLifecycleStatus.ACTIVE)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GeneralMemoriesSheet(
+    entries: List<SubjectMemoryEntry>,
+    onTogglePin: (SubjectMemoryEntry) -> Unit,
+    onResolve: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val today = remember { DateTimeUtils.currentEpochDay() }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Общие заметки (${entries.size})",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                text = "Справка, расписания и заметки вне конкретных курсов.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (entries.isEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Пока пусто. Отправь ссылку, фото или текст через «Вброс».",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(entries, key = { it.id }) { entry ->
+                        val tier = entry.decayTier(today)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "${entry.category.labelRu} · ${tier.labelRu}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (entry.detail.isNotBlank()) {
+                                        Text(
+                                            text = entry.detail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                var menuOpen by remember(entry.id) { mutableStateOf(false) }
+                                Box {
+                                    IconButton(
+                                        onClick = { menuOpen = true },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "Действия с заметкой",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { menuOpen = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onTogglePin(entry)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Закрыть") },
+                                            leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onResolve(entry.id)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onDelete(entry.id)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
