@@ -901,6 +901,11 @@ object JsonExtractor {
                     singleCol = if (allScoreOnPrimary) resolvedScoreScalars.first().columnIndex else null
                     sumCols = emptyList()
                 }
+                scoringMode == CourseScoringMode.EXAM_ONLY || scoringMode == CourseScoringMode.COLOR -> {
+                    totalMode = TotalScoreMode.NONE
+                    singleCol = null
+                    sumCols = emptyList()
+                }
                 else -> {
                     totalMode = baseline.totalScoreMode
                     singleCol = baseline.totalScoreColumnIndex
@@ -909,13 +914,24 @@ object JsonExtractor {
             }
 
             val resolvedGrade = bDto.gradeColumnId?.trim()?.let { catalog.findScalar(it) }?.takeIf { !it.isFormulaError }
-            val gradeColPrimary = if (resolvedGrade?.isPrimaryTab == true) resolvedGrade.columnIndex else baseline.gradeColumnIndex
+            val allowHeuristicMeta = totalMode != TotalScoreMode.NONE &&
+                scoringMode != CourseScoringMode.EXAM_ONLY &&
+                scoringMode != CourseScoringMode.COLOR
+            val gradeColPrimary = when {
+                resolvedGrade?.isPrimaryTab == true -> resolvedGrade.columnIndex
+                allowHeuristicMeta -> baseline.gradeColumnIndex
+                else -> null
+            }
             val crossTabGrade = resolvedGrade?.takeIf { !it.isPrimaryTab }?.let {
                 TabColumnRef(tabName = it.tabName, columnIndex = it.columnIndex, headerHint = it.header)
             }
 
             val resolvedAdm = bDto.admissionColumnId?.trim()?.let { catalog.findScalar(it) }?.takeIf { !it.isFormulaError }
-            val admColPrimary = if (resolvedAdm?.isPrimaryTab == true) resolvedAdm.columnIndex else baseline.admissionColumnIndex
+            val admColPrimary = when {
+                resolvedAdm?.isPrimaryTab == true -> resolvedAdm.columnIndex
+                allowHeuristicMeta -> baseline.admissionColumnIndex
+                else -> null
+            }
             val crossTabAdm = resolvedAdm?.takeIf { !it.isPrimaryTab }?.let {
                 TabColumnRef(tabName = it.tabName, columnIndex = it.columnIndex, headerHint = it.header)
             }
@@ -1276,6 +1292,61 @@ object JsonExtractor {
             }
         }
 
+        val kind = if (dto.sheetKind.orEmpty().contains("SYLLABUS", ignoreCase = true)) {
+            SheetKind.SYLLABUS_TABLE
+        } else {
+            SheetKind.GRADE_TABLE
+        }
+
+        if (kind == SheetKind.SYLLABUS_TABLE) {
+            val syllabusMapping = baseline.copy(
+                sheetKind = SheetKind.SYLLABUS_TABLE,
+                totalScoreMode = TotalScoreMode.NONE,
+                totalScoreColumnIndex = null,
+                sumScoreColumnIndices = emptyList(),
+                crossTabScoreRefs = emptyList(),
+                gradeColumnIndex = null,
+                crossTabGradeRef = null,
+                admissionColumnIndex = null,
+                crossTabAdmissionRef = null,
+                maxTotalScore = null,
+                useColorBasedEvaluation = false,
+                taskColumns = emptyList(),
+                sheetNotes = dto.sheetNotes?.trim().orEmpty().take(400).ifBlank { baseline.sheetNotes },
+                pinnedScoreCell = null,
+                pinnedSumScoreCells = emptyList(),
+                pinnedMaxScoreCell = null,
+                pinnedGradeCell = null,
+                pinnedAdmissionCell = null,
+                pinnedExtraCells = emptyList(),
+                generatedBy = "AI_CELL_PINNED",
+            )
+            return syllabusMapping to null
+        }
+
+        val nonNumericPlaceholders = setOf("-", "–", "—", "?", "н/я", "н.я.", "abs", "нет", "n/a", "х")
+        fun isNumericScoreColumnOrCell(tabRows: List<List<String>>, rowIdx: Int, colIdx: Int, dataStartRow: Int): Boolean {
+            val cellValue = tabRows.getOrNull(rowIdx)?.getOrNull(colIdx)?.trim().orEmpty()
+            if (cellValue.isNotEmpty() && HeuristicSheetSchemaDetector.parseLocaleDouble(cellValue) != null) {
+                return true
+            }
+            val start = dataStartRow.coerceIn(0, tabRows.size)
+            val peerVals = (start until tabRows.size).mapNotNull { r ->
+                tabRows[r].getOrNull(colIdx)?.trim()?.takeIf {
+                    it.isNotEmpty() &&
+                        !HeuristicSheetSchemaDetector.isFormulaError(it) &&
+                        !studentIdRegex.matches(it)
+                }
+            }
+            val numericCount = peerVals.count { HeuristicSheetSchemaDetector.parseLocaleDouble(it) != null }
+            val hasPeerNumeric = numericCount > 0 && numericCount * 2 >= peerVals.size.coerceAtLeast(1)
+            return when {
+                cellValue.isEmpty() -> hasPeerNumeric
+                cellValue.lowercase() in nonNumericPlaceholders -> hasPeerNumeric
+                else -> false
+            }
+        }
+
         fun resolvePinned(cellDto: PinnedCellDto?, role: PinnedCellRole, rejectIdsAndErrors: Boolean): SheetCellRef? {
             val rawA1 = cellDto?.a1?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val (rowIdx, colIdx) = SheetCoordUtils.parseA1(rawA1) ?: return null
@@ -1283,6 +1354,14 @@ object JsonExtractor {
             if (tabRows.isEmpty() || rowIdx !in tabRows.indices) return null
             val cellValue = tabRows[rowIdx].getOrNull(colIdx)?.trim().orEmpty()
             if (rejectIdsAndErrors && (HeuristicSheetSchemaDetector.isFormulaError(cellValue) || studentIdRegex.matches(cellValue))) {
+                return null
+            }
+            val tabDataStart = if (resolvedTab == null) {
+                baseline.dataStartRow
+            } else {
+                HeuristicSheetSchemaDetector.detect(tabRows, userFullName, "").dataStartRow
+            }
+            if (role == PinnedCellRole.TOTAL_SCORE && !isNumericScoreColumnOrCell(tabRows, rowIdx, colIdx, tabDataStart)) {
                 return null
             }
             val normalizedA1 = SheetCoordUtils.formatA1(rowIdx, colIdx)
@@ -1327,7 +1406,8 @@ object JsonExtractor {
             .mapNotNull { resolvePinned(it, PinnedCellRole.EXTRA_METRIC, rejectIdsAndErrors = true) }
             .take(6)
 
-        if (pinnedScore == null && pinnedSums.isEmpty() && pinnedGrade == null && pinnedAdmission == null) {
+        val hasAnyNonScoreSignal = dto.useColorBasedEvaluation == true || pinnedExtras.isNotEmpty()
+        if (pinnedScore == null && pinnedSums.isEmpty() && pinnedGrade == null && pinnedAdmission == null && !hasAnyNonScoreSignal) {
             return null to "ИИ не вернул ни одной валидной координаты ячейки"
         }
 
@@ -1372,10 +1452,10 @@ object JsonExtractor {
             tabRows.getOrNull(ref.rowIndex)?.getOrNull(ref.colIndex)?.let { HeuristicSheetSchemaDetector.parseLocaleDouble(it) }
                 ?.takeIf { it > 0.0 }
         }
-        val kind = if (dto.sheetKind.orEmpty().contains("SYLLABUS", ignoreCase = true)) {
-            SheetKind.SYLLABUS_TABLE
+        val resolvedMaxTotalScore = if (totalMode == TotalScoreMode.NONE) {
+            null
         } else {
-            SheetKind.GRADE_TABLE
+            dto.maxTotalScore?.takeIf { it > 0.0 } ?: resolvedMaxFromCell ?: baseline.maxTotalScore
         }
 
         val mapping = baseline.copy(
@@ -1392,13 +1472,13 @@ object JsonExtractor {
             crossTabAdmissionRef = pinnedAdmission?.takeIf { it.tabName != null }?.let {
                 TabColumnRef(it.tabName, it.colIndex, it.label)
             },
-            maxTotalScore = dto.maxTotalScore?.takeIf { it > 0.0 } ?: resolvedMaxFromCell ?: baseline.maxTotalScore,
+            maxTotalScore = resolvedMaxTotalScore,
             useColorBasedEvaluation = dto.useColorBasedEvaluation ?: baseline.useColorBasedEvaluation,
             sheetNotes = dto.sheetNotes?.trim().orEmpty().take(400).ifBlank { baseline.sheetNotes },
-            studentRowIndex = detectedStudentRow ?: pinnedScore?.rowIndex ?: pinnedGrade?.rowIndex,
+            studentRowIndex = detectedStudentRow ?: pinnedScore?.rowIndex ?: pinnedGrade?.rowIndex ?: pinnedAdmission?.rowIndex,
             pinnedScoreCell = pinnedScore,
             pinnedSumScoreCells = pinnedSums,
-            pinnedMaxScoreCell = pinnedMax,
+            pinnedMaxScoreCell = if (totalMode == TotalScoreMode.NONE) null else pinnedMax,
             pinnedGradeCell = pinnedGrade,
             pinnedAdmissionCell = pinnedAdmission,
             pinnedExtraCells = pinnedExtras,

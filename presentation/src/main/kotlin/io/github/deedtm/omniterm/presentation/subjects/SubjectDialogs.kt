@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +82,8 @@ fun EditSubjectDialog(
         examEpochDay: Long?,
         submissionDays: List<Int>,
         iconKey: String?,
+        filterByAcademicGroup: Boolean,
+        customCohortMarker: String,
     ) -> Unit,
 ) {
     var name by remember(subject?.id) { mutableStateOf(subject?.name.orEmpty()) }
@@ -95,6 +98,8 @@ fun EditSubjectDialog(
     var showExamDatePicker by remember(subject?.id) { mutableStateOf(false) }
     var selectedDays by remember(subject?.id) { mutableStateOf(subject?.submissionDaysOfWeek.orEmpty().toSet()) }
     var selectedIconKey by remember(subject?.id) { mutableStateOf(subject?.rules?.iconKey) }
+    var filterByAcademicGroup by remember(subject?.id) { mutableStateOf(subject?.rules?.filterByAcademicGroup ?: true) }
+    var customCohortMarker by remember(subject?.id) { mutableStateOf(subject?.rules?.customCohortMarker.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -161,6 +166,7 @@ fun EditSubjectDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                Text("Дата экзамена", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -174,7 +180,7 @@ fun EditSubjectDialog(
                         Icon(Icons.Outlined.Event, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = examEpochDay?.let { "Экзамен: ${formatEpochDayWithCountdown(it)}" }
+                            text = examEpochDay?.let { formatEpochDayWithCountdown(it) }
                                 ?: "Выбрать дату",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -199,6 +205,42 @@ fun EditSubjectDialog(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { filterByAcademicGroup = !filterByAcademicGroup },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Учитывать учебную группу", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = when {
+                                filterByAcademicGroup -> "В рейтинге и медиане — только ваша группа"
+                                customCohortMarker.isNotBlank() -> "Фильтр по «${customCohortMarker.trim()}»"
+                                else -> "Считаются все люди в таблице"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = filterByAcademicGroup,
+                        onCheckedChange = { filterByAcademicGroup = it },
+                    )
+                }
+                if (!filterByAcademicGroup) {
+                    OutlinedTextField(
+                        value = customCohortMarker,
+                        onValueChange = { customCohortMarker = it },
+                        label = { Text("Отличительный признак", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("Поток, препод. или трек") },
+                        supportingText = { Text("Необязательно · пусто = все студенты") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         confirmButton = {
@@ -217,6 +259,8 @@ fun EditSubjectDialog(
                             examEpochDay,
                             selectedDays.sorted(),
                             selectedIconKey,
+                            filterByAcademicGroup,
+                            customCohortMarker.trim(),
                         )
                     }
                 },

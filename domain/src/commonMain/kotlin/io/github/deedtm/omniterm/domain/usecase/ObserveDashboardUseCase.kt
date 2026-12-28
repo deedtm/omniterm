@@ -121,7 +121,21 @@ class ObserveDashboardUseCase(
 
             val canonicalStates = snap.subjects.map { subject ->
                 val subjSources = sourcesBySubject[subject.id].orEmpty()
-                val subjGrades = subjSources.mapNotNull { src -> gradesBySourceId[src.id] }
+                val dismissedTitles = subject.rules.dismissedSheetTaskTitles
+                    .map { it.trim().lowercase() }
+                    .toSet()
+                val subjGrades = subjSources.mapNotNull { src ->
+                    val raw = gradesBySourceId[src.id] ?: return@mapNotNull null
+                    if (dismissedTitles.isEmpty()) {
+                        raw
+                    } else {
+                        raw.copy(
+                            taskComparisons = raw.taskComparisons.filterNot {
+                                it.taskTitle.trim().lowercase() in dismissedTitles
+                            },
+                        )
+                    }
+                }
                 val subjMaterials = subjSources.mapNotNull { materialsBySourceId[it.id] }
                 val subjMetrics = metricsBySubject[subject.id].orEmpty()
                 val subjHistory = subjMetrics.flatMap { historyByMetricId[it.id].orEmpty() }
@@ -140,7 +154,13 @@ class ObserveDashboardUseCase(
                 }
                 val overdue = freshPending.count { it.dueEpochDay != null && it.dueEpochDay < todayEpochDay }
                 val examDays = subject.examEpochDay?.let { (it - todayEpochDay).toInt() }
-                val nextSubDays = computeDaysUntilNextSubmission(subject.submissionDaysOfWeek, todayIsoDow)
+                val nextSubDays = computeDaysUntilNextSubmission(
+                    submissionDaysOfWeek = subject.submissionDaysOfWeek,
+                    todayIsoDow = todayIsoDow,
+                    todayEpochDay = todayEpochDay,
+                    classesEndEpochDay = snap.profile.termEndEpochDay,
+                    examEpochDay = subject.examEpochDay,
+                )
                 val sortedPending = freshPending.sortedWith(
                     compareBy<StudyChecklistItem> { it.dueEpochDay ?: Long.MAX_VALUE }
                         .thenByDescending { it.hasLatePenalty }
@@ -411,12 +431,28 @@ class ObserveDashboardUseCase(
             return (isTestLike && daysUntilDue < -2) || daysUntilDue < -STALE_OVERDUE_DAYS.toInt()
         }
 
-        fun computeDaysUntilNextSubmission(submissionDaysOfWeek: List<Int>, todayIsoDow: Int): Int? {
-            if (submissionDaysOfWeek.isEmpty()) return null
-            return submissionDaysOfWeek.minOfOrNull { target ->
+        fun computeDaysUntilNextSubmission(
+            submissionDaysOfWeek: List<Int>,
+            todayIsoDow: Int,
+            todayEpochDay: Long? = null,
+            classesEndEpochDay: Long? = null,
+            examEpochDay: Long? = null,
+        ): Int? {
+            val validDays = submissionDaysOfWeek.filter { it in 1..7 }
+            if (validDays.isEmpty()) return null
+            if (todayEpochDay != null && classesEndEpochDay != null && todayEpochDay > classesEndEpochDay) {
+                return null
+            }
+            val nextDiff = validDays.minOfOrNull { target ->
                 val diff = target - todayIsoDow
                 if (diff >= 0) diff else diff + 7
+            } ?: return null
+            if (todayEpochDay != null) {
+                val nextEpochDay = todayEpochDay + nextDiff
+                if (classesEndEpochDay != null && nextEpochDay > classesEndEpochDay) return null
+                if (examEpochDay != null && nextEpochDay > examEpochDay) return null
             }
+            return nextDiff
         }
     }
 }

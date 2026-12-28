@@ -1,9 +1,12 @@
 package io.github.deedtm.omniterm.presentation.subjects
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.deedtm.omniterm.core.time.DateTimeUtils
 import io.github.deedtm.omniterm.designsystem.components.EmptyStateCard
 import io.github.deedtm.omniterm.designsystem.components.ExpressiveAvatarBadge
+import io.github.deedtm.omniterm.designsystem.components.ExpressiveSegmentedTabs
 import io.github.deedtm.omniterm.designsystem.components.SubjectIconCatalog
 import io.github.deedtm.omniterm.designsystem.theme.LocalSemanticColors
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
@@ -93,6 +97,9 @@ fun SubjectsScreen(
     var deletingSubject by remember { mutableStateOf<Subject?>(null) }
     var showBatchExamDialog by remember { mutableStateOf(false) }
     var expandCompleted by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(0) }
+    var groupHideNames by remember { mutableStateOf(false) }
+    var groupSelectedSubjectId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { snackbar.showSnackbar(it) }
@@ -202,10 +209,30 @@ fun SubjectsScreen(
             )
         },
     ) { padding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
+        ) {
+            ExpressiveSegmentedTabs(
+                tabs = listOf("Курсы", "Итоги и группа"),
+                selectedIndex = selectedTab.coerceIn(0, 1),
+                onSelect = { selectedTab = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+            if (selectedTab == 1) {
+                GroupOverviewSection(
+                    overview = state.groupOverview,
+                    onOpenSubject = onOpenSubject,
+                    hideNames = groupHideNames,
+                    onHideNamesChange = { groupHideNames = it },
+                    selectedSubjectId = groupSelectedSubjectId,
+                    onSelectSubject = { groupSelectedSubjectId = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -279,6 +306,8 @@ fun SubjectsScreen(
                 }
             }
         }
+            }
+        }
     }
 
     if (showGeneralNotesSheet) {
@@ -287,6 +316,8 @@ fun SubjectsScreen(
             onTogglePin = viewModel::toggleGeneralMemoryPinned,
             onResolve = viewModel::resolveGeneralMemory,
             onDelete = viewModel::deleteGeneralMemory,
+            onDeleteMany = viewModel::deleteGeneralMemories,
+            onDeleteAll = viewModel::deleteAllGeneralMemories,
             onDismiss = { showGeneralNotesSheet = false },
         )
     }
@@ -295,8 +326,17 @@ fun SubjectsScreen(
         EditSubjectDialog(
             subject = null,
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, target, format, examDay, submissionDays, iconKey ->
-                viewModel.addSubject(name, target, format, examDay, submissionDays, iconKey)
+            onConfirm = { name, target, format, examDay, submissionDays, iconKey, filterByGroup, customMarker ->
+                viewModel.addSubject(
+                    name = name,
+                    targetGrade = target,
+                    assessmentFormat = format,
+                    examEpochDay = examDay,
+                    submissionDays = submissionDays,
+                    iconKey = iconKey,
+                    filterByAcademicGroup = filterByGroup,
+                    customCohortMarker = customMarker,
+                )
                 showAddDialog = false
             },
         )
@@ -306,8 +346,18 @@ fun SubjectsScreen(
         EditSubjectDialog(
             subject = subj,
             onDismiss = { editingSubject = null },
-            onConfirm = { name, target, format, examDay, submissionDays, iconKey ->
-                viewModel.updateSubject(subj, name, target, format, examDay, submissionDays, iconKey)
+            onConfirm = { name, target, format, examDay, submissionDays, iconKey, filterByGroup, customMarker ->
+                viewModel.updateSubject(
+                    subject = subj,
+                    name = name,
+                    targetGrade = target,
+                    assessmentFormat = format,
+                    examEpochDay = examDay,
+                    submissionDays = submissionDays,
+                    iconKey = iconKey,
+                    filterByAcademicGroup = filterByGroup,
+                    customCohortMarker = customMarker,
+                )
                 editingSubject = null
             },
         )
@@ -501,23 +551,36 @@ private fun SubjectListRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun GeneralMemoriesSheet(
     entries: List<SubjectMemoryEntry>,
     onTogglePin: (SubjectMemoryEntry) -> Unit,
     onResolve: (String) -> Unit,
     onDelete: (String) -> Unit,
+    onDeleteMany: (List<String>) -> Unit,
+    onDeleteAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val today = remember { DateTimeUtils.currentEpochDay() }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+
+    LaunchedEffect(entries.isEmpty()) {
+        if (entries.isEmpty()) {
+            selectionMode = false
+            selectedIds = emptySet()
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = "Общие заметки (${entries.size})",
@@ -542,6 +605,61 @@ private fun GeneralMemoriesSheet(
                     )
                 }
             } else {
+                val activeIds = entries.map { it.id }.toSet()
+                val liveSelected = selectedIds.intersect(activeIds)
+                val expiredIds = entries
+                    .filter { it.decayTier(today) == io.github.deedtm.omniterm.domain.model.MemoryDecayTier.EXPIRED }
+                    .map { it.id }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!selectionMode) {
+                        TextButton(onClick = { selectionMode = true }) {
+                            Text("Выбрать", maxLines = 1, softWrap = false)
+                        }
+                        if (expiredIds.isNotEmpty()) {
+                            TextButton(onClick = { onDeleteMany(expiredIds) }) {
+                                Text("Убрать устаревшие (${expiredIds.size})", maxLines = 1, softWrap = false)
+                            }
+                        }
+                        TextButton(onClick = { confirmClearAll = true }) {
+                            Text("Очистить все", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        val allSelected = liveSelected.size == activeIds.size && activeIds.isNotEmpty()
+                        TextButton(
+                            onClick = { selectedIds = if (allSelected) emptySet() else activeIds },
+                        ) {
+                            Text(if (allSelected) "Снять все" else "Выбрать все", maxLines = 1, softWrap = false)
+                        }
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                onDeleteMany(liveSelected.toList())
+                                selectedIds = emptySet()
+                                selectionMode = false
+                            },
+                            enabled = liveSelected.isNotEmpty(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                        ) {
+                            Text("Удалить (${liveSelected.size})", maxLines = 1, softWrap = false)
+                        }
+                        TextButton(
+                            onClick = {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                        ) {
+                            Text("Готово", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -550,27 +668,71 @@ private fun GeneralMemoriesSheet(
                 ) {
                     items(entries, key = { it.id }) { entry ->
                         val tier = entry.decayTier(today)
+                        val isChecked = entry.id in liveSelected
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = if (selectionMode && isChecked) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
                             shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (selectionMode) {
+                                        Modifier.clickable {
+                                            selectedIds = if (isChecked) {
+                                                selectedIds - entry.id
+                                            } else {
+                                                selectedIds + entry.id
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                    .padding(start = if (selectionMode) 4.dp else 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (selectionMode) {
+                                    androidx.compose.material3.Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            selectedIds = if (checked) {
+                                                selectedIds + entry.id
+                                            } else {
+                                                selectedIds - entry.id
+                                            }
+                                        },
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text(
-                                        text = "${entry.category.labelRu} · ${tier.labelRu}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (entry.pinned) {
+                                            Icon(
+                                                Icons.Rounded.PushPin,
+                                                contentDescription = "Закреплено",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = "${entry.category.labelRu} · ${tier.labelRu}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                        )
+                                    }
                                     Text(
                                         text = entry.title,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -588,51 +750,53 @@ private fun GeneralMemoriesSheet(
                                         )
                                     }
                                 }
-                                var menuOpen by remember(entry.id) { mutableStateOf(false) }
-                                Box {
-                                    IconButton(
-                                        onClick = { menuOpen = true },
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.MoreVert,
-                                            contentDescription = "Действия с заметкой",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = menuOpen,
-                                        onDismissRequest = { menuOpen = false },
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                                    contentDescription = null,
-                                                )
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onTogglePin(entry)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Закрыть") },
-                                            leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                onResolve(entry.id)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                            onClick = {
-                                                menuOpen = false
-                                                onDelete(entry.id)
-                                            },
-                                        )
+                                if (!selectionMode) {
+                                    var menuOpen by remember(entry.id) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuOpen = true },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.MoreVert,
+                                                contentDescription = "Действия с заметкой",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                        contentDescription = null,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onTogglePin(entry)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Закрыть") },
+                                                leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onResolve(entry.id)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    onDelete(entry.id)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -641,5 +805,26 @@ private fun GeneralMemoriesSheet(
                 }
             }
         }
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            title = { Text("Очистить все общие заметки?") },
+            text = { Text("Все общие заметки (${entries.size}) будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearAll = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                        onDeleteAll()
+                    },
+                ) { Text("Удалить все", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) { Text("Отмена") }
+            },
+        )
     }
 }

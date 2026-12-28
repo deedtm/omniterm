@@ -35,6 +35,7 @@ import io.github.deedtm.omniterm.domain.repository.AnalyticsRepository
 import io.github.deedtm.omniterm.domain.repository.BackupRepository
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.PlanRepository
+import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
 import io.github.deedtm.omniterm.domain.repository.SubjectRepository
 import kotlinx.coroutines.async
@@ -433,6 +434,7 @@ class GenerateAiStudyPlanUseCase(
 
 class ObserveCalendarScheduleUseCase(
     private val subjectRepository: SubjectRepository,
+    private val profileRepository: ProfileRepository,
 ) {
     operator fun invoke(
         todayEpochDay: Long = DateTimeUtils.currentEpochDay(),
@@ -442,7 +444,8 @@ class ObserveCalendarScheduleUseCase(
         subjectRepository.observeSubjects(includeArchived = false),
         subjectRepository.observeAllChecklist(),
         subjectRepository.observeAllMetrics(),
-    ) { subjects, checklist, metrics ->
+        profileRepository.observeProfile(),
+    ) { subjects, checklist, metrics, profile ->
         WeekOverloadCalculator.buildHorizon(
             subjects = subjects,
             checklist = checklist,
@@ -450,6 +453,7 @@ class ObserveCalendarScheduleUseCase(
             todayEpochDay = todayEpochDay,
             weeksBefore = weeksBefore,
             weeksAfter = weeksAfter,
+            termEndEpochDay = profile.termEndEpochDay,
         )
     }
 }
@@ -521,7 +525,7 @@ class BuildWidgetSnapshotUseCase(
             else -> "Всё спокойно"
         }
 
-        val topDeadlines = dash.topActionItems.take(3).map { (subj, item) ->
+        val topDeadlines = dash.topActionItems.take(6).map { (subj, item) ->
             WidgetDeadlineItem(
                 id = item.id,
                 subjectId = subj.id,
@@ -532,7 +536,7 @@ class BuildWidgetSnapshotUseCase(
                 hasLatePenalty = item.hasLatePenalty,
             )
         }
-        val topSubjects = dash.subjectStatuses.take(4).map { st ->
+        val topSubjects = dash.subjectStatuses.take(5).map { st ->
             val scoreText = st.primaryGradeSummary?.studentScore?.let { s ->
                 val max = st.primaryGradeSummary.maxScore
                 val sFmt = formatCompactNum(s)

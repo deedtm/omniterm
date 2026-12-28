@@ -78,6 +78,7 @@ fun OmniDatePickerDialog(
     onDateSelected: (Long) -> Unit,
     onDismiss: () -> Unit,
     onClear: (() -> Unit)? = null,
+    title: String? = null,
 ) {
     val defaultDay = initialEpochDay ?: LocalDate.now().plusDays(14).toEpochDay()
     val pickerState = rememberDatePickerState(
@@ -112,7 +113,17 @@ fun OmniDatePickerDialog(
             }
         },
     ) {
-        DatePicker(state = pickerState)
+        DatePicker(
+            state = pickerState,
+            title = title?.let { label ->
+                {
+                    androidx.compose.material3.Text(
+                        text = label,
+                        modifier = androidx.compose.ui.Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                    )
+                }
+            },
+        )
     }
 }
 

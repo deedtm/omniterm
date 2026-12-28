@@ -27,6 +27,7 @@ final class AppStore {
     var changeEvents: [ChangeEvent] = []
     var unreadChangesCount: Int = 0
     var calendarWeeks: [WeekOverloadSummary] = []
+    var groupOverview: GroupSemesterOverview
     var diagnosticLogs: [DiagnosticLogEntry] = []
 
     var selectedTab: Int = 0
@@ -53,6 +54,7 @@ final class AppStore {
         self.llmConfig = bridge.defaultLlmConfig()
         self.telegramStatus = bridge.defaultTelegramStatus()
         self.telegramConfig = bridge.defaultTelegramConfig()
+        self.groupOverview = bridge.emptyGroupOverview()
         startObservers()
     }
 
@@ -125,6 +127,12 @@ final class AppStore {
                 for await weeks in bridge.observeCalendarSchedule() {
                     guard let self else { break }
                     self.calendarWeeks = weeks
+                }
+            },
+            Task { [weak self] in
+                for await overview in bridge.observeGroupOverview() {
+                    guard let self else { break }
+                    self.groupOverview = overview
                 }
             },
             Task { [weak self] in

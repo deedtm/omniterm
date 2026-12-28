@@ -42,12 +42,22 @@ object CanonicalSheetApplier {
         userFullName: String,
         userGroupCode: String,
         cellColors: List<List<String?>> = emptyList(),
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ): PeerSamples {
         if (mapping.sheetKind == SheetKind.SYLLABUS_TABLE || rows.isEmpty()) {
             return PeerSamples(null, rows.drop(1).take(2))
         }
         val indexed = rows.mapIndexed { idx, r -> IndexedRow(idx, r) }
-        val groupRows = filterRowsForGroup(indexed, rows, mapping, userFullName, userGroupCode)
+        val groupRows = filterRowsForGroup(
+            indexedRows = indexed,
+            rawRows = rows,
+            mapping = mapping,
+            userFullName = userFullName,
+            userGroupCode = userGroupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
+        )
         val target = findTargetStudentRow(groupRows, mapping.nameColumnIndex, userFullName)
             ?: findTargetStudentRow(indexed.drop(mapping.dataStartRow), mapping.nameColumnIndex, userFullName)
         val peers = groupRows.filter { it !== target }.take(2).map { it.cells }
@@ -101,28 +111,43 @@ object CanonicalSheetApplier {
         nowEpochMs: Long,
         cellColors: List<List<String?>> = emptyList(),
         secondaryTabs: Map<String, Pair<List<List<String>>, List<List<String?>>>> = emptyMap(),
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ): CanonicalGradeSummary {
         if (mapping.sheetKind == SheetKind.SYLLABUS_TABLE) {
-            val summaryLines = rows
-                .mapNotNull { row ->
-                    val nonEmpty = row.map { it.trim() }.filter { it.isNotBlank() }
-                    if (nonEmpty.isEmpty()) null else nonEmpty.take(5).joinToString(" | ")
-                }
-                .distinct()
-                .take(25)
+            val summaryLines = if (HeuristicSheetSchemaDetector.isStudentRoster(rows)) {
+                emptyList()
+            } else {
+                rows
+                    .mapNotNull { row ->
+                        val nonEmpty = row.map { it.trim() }.filter { it.isNotBlank() }
+                        if (nonEmpty.isEmpty()) null else nonEmpty.take(5).joinToString(" | ")
+                    }
+                    .filterNot { looksLikePersonalNameOrHandle(it) }
+                    .distinct()
+                    .take(25)
+            }
 
             return CanonicalGradeSummary(
                 sourceId = sourceId,
                 sourceTitle = sourceTitle,
                 matchedStudentDisplay = "",
-                matchedGroup = userGroupCode,
+                matchedGroup = if (filterByAcademicGroup) userGroupCode else customCohortMarker.trim(),
                 syllabusRowsSummary = summaryLines,
                 updatedAtEpochMs = nowEpochMs,
             )
         }
 
         val indexedAll = rows.mapIndexed { idx, r -> IndexedRow(idx, r) }
-        val groupRows = filterRowsForGroup(indexedAll, rows, mapping, userFullName, userGroupCode)
+        val groupRows = filterRowsForGroup(
+            indexedRows = indexedAll,
+            rawRows = rows,
+            mapping = mapping,
+            userFullName = userFullName,
+            userGroupCode = userGroupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
+        )
         val cohortRows = indexedAll.drop(mapping.dataStartRow).filter { row ->
             val nm = row.cells.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
             nm.isNotBlank() && !nm.lowercase().startsWith("итого") && !nm.lowercase().startsWith("средн")
@@ -130,7 +155,12 @@ object CanonicalSheetApplier {
 
         val targetIndexed = findTargetStudentRow(groupRows, mapping.nameColumnIndex, userFullName)
             ?: findTargetStudentRow(indexedAll.drop(mapping.dataStartRow), mapping.nameColumnIndex, userFullName)
-            ?: mapping.studentRowIndex?.takeIf { it in rows.indices }?.let { rIdx ->
+            ?: mapping.studentRowIndex?.takeIf { rIdx ->
+                rIdx in rows.indices && (
+                    userFullName.isBlank() ||
+                        FuzzyNameMatcher.matchScore(userFullName, rows[rIdx].getOrNull(mapping.nameColumnIndex).orEmpty()) >= 0.72
+                    )
+            }?.let { rIdx ->
                 IndexedRow(rIdx, rows[rIdx])
             }
         val targetRow = targetIndexed?.cells
@@ -142,10 +172,13 @@ object CanonicalSheetApplier {
         }
 
         val matchedName = targetRow?.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
-        val matchedGroup = mapping.groupColumnIndex
-            ?.let { targetRow?.getOrNull(it)?.trim() }
-            ?.takeIf { it.isNotBlank() }
-            ?: userGroupCode
+        val matchedGroup = when {
+            !filterByAcademicGroup -> customCohortMarker.trim()
+            else -> mapping.groupColumnIndex
+                ?.let { targetRow?.getOrNull(it)?.trim() }
+                ?.takeIf { it.isNotBlank() }
+                ?: userGroupCode
+        }
 
         val totalCol = mapping.totalScoreColumnIndex
         val totalColLooksLikeId = totalCol != null && isColumnStudentIdValues(groupRows, totalCol)
@@ -748,20 +781,132 @@ object CanonicalSheetApplier {
         return rounded.takeIf { it in 0..10 }
     }
 
-    private fun filterRowsForGroup(
-        indexedRows: List<IndexedRow>,
+    private val identityHeaderKeywords = listOf(
+        "фамил", "имя", "отчеств", "фио", "fio", "student", "full name",
+        "email", "e-mail", "почт", "mail", "telegram", "телеграм", "tg", "тг",
+        "github", "gitlab", "логин", "login", "username", "ник", "contact", "контакт",
+        "телефон", "phone", "isu", "ису", "stud id",
+    )
+    private val personNameRegex = Regex("""^[А-ЯЁA-Z][а-яёa-z-]+(?:\s+[А-ЯЁA-Z][а-яёa-z-]+){1,2}$""")
+    private val handleOrEmailRegex = Regex("""^@[\w.]{3,}$|[\w.+-]+@[\w-]+\.[\w.-]+""")
+    private val genericSectionKeywordRegex = Regex("""(?<![a-zа-яё0-9])(поток|stream|группа|group|подгруппа|track|трек|семинар)(?![a-zа-яё0-9])""", RegexOption.IGNORE_CASE)
+
+    internal fun isIdentityOrContactHeader(headerLower: String): Boolean =
+        headerLower.isNotBlank() && identityHeaderKeywords.any { headerLower.contains(it) }
+
+    internal fun looksLikePersonalNameOrHandle(raw: String): Boolean {
+        val c = raw.trim()
+        if (c.isEmpty()) return false
+        return personNameRegex.matches(c) || handleOrEmailRegex.containsMatchIn(c)
+    }
+
+    internal fun matchesCohortMarker(cell: String, marker: String): Boolean {
+        val c = cell.trim()
+        val m = marker.trim()
+        if (c.isEmpty() || m.isEmpty()) return false
+        if (c.equals(m, ignoreCase = true)) return true
+        if (m.length <= 3) {
+            val escaped = Regex.escape(m)
+            if (Regex("""(?<![a-zа-яё0-9])$escaped(?![a-zа-яё0-9])""", RegexOption.IGNORE_CASE).containsMatchIn(c)) {
+                return true
+            }
+        } else if (c.contains(m, ignoreCase = true)) {
+            return true
+        }
+        return FuzzyNameMatcher.groupsMatch(c, m)
+    }
+
+    internal fun selectCohortRowsByIndices(
         rawRows: List<List<String>>,
-        mapping: SheetSchemaMapping,
+        dataStart: Int,
+        nameCol: Int,
+        groupCol: Int?,
         userFullName: String,
         userGroupCode: String,
-    ): List<IndexedRow> {
-        val dataRows = indexedRows.drop(mapping.dataStartRow)
-        if (dataRows.isEmpty()) return emptyList()
+        filterByAcademicGroup: Boolean,
+        customCohortMarker: String,
+    ): List<Int> {
+        val safeDataStart = dataStart.coerceAtLeast(0)
+        val dataIndices = (safeDataStart until rawRows.size).toList()
+        if (dataIndices.isEmpty()) return emptyList()
 
-        val groupCol = mapping.groupColumnIndex
+        val validStudentIndices = dataIndices.filter { idx ->
+            val nm = rawRows[idx].getOrNull(nameCol)?.trim().orEmpty()
+            nm.isNotBlank() &&
+                !nm.lowercase().startsWith("итого") &&
+                !nm.lowercase().startsWith("средн") &&
+                !nm.lowercase().startsWith("макс")
+        }
+
+        if (!filterByAcademicGroup) {
+            val marker = customCohortMarker.trim()
+            if (marker.isEmpty()) {
+                return validStudentIndices
+            }
+            if (groupCol != null) {
+                val matched = validStudentIndices.filter { idx ->
+                    matchesCohortMarker(rawRows[idx].getOrNull(groupCol).orEmpty(), marker)
+                }
+                if (matched.isNotEmpty()) return matched
+            }
+            val anyColMatched = validStudentIndices.filter { idx ->
+                val row = rawRows[idx]
+                row.indices.any { col ->
+                    if (col == nameCol) return@any false
+                    val cell = row[col].trim()
+                    if (cell.isEmpty() || HeuristicSheetSchemaDetector.parseLocaleDouble(cell) != null) {
+                        return@any false
+                    }
+                    matchesCohortMarker(cell, marker)
+                }
+            }
+            if (anyColMatched.isNotEmpty()) return anyColMatched
+
+            val markerSections = rawRows.mapIndexedNotNull { idx, row ->
+                val hit = (0..2).any { col -> matchesCohortMarker(row.getOrNull(col).orEmpty(), marker) }
+                val looksLikeStudent = (0..2).any { col ->
+                    val c = row.getOrNull(col)?.trim().orEmpty()
+                    c.matches(Regex("""^[А-ЯЁA-Z][а-яёa-z-]+\s+[А-ЯЁA-Z][а-яёa-z-]+.*$""")) &&
+                        !matchesCohortMarker(c, marker)
+                }
+                if (hit && !looksLikeStudent) idx else null
+            }
+            if (markerSections.isNotEmpty()) {
+                val sectionBoundaryRegex = Regex("""^[A-ZА-Я]{1,3}\d{3,5}\b""", RegexOption.IGNORE_CASE)
+                val allSectionLike = rawRows.mapIndexedNotNull { idx, row ->
+                    val hasMarker = idx in markerSections
+                    val hasOnlyLabel = row.count { it.isNotBlank() } in 1..2 &&
+                        row.none { HeuristicSheetSchemaDetector.parseLocaleDouble(it.trim()) != null }
+                    val hasGroupOrSectionHdr = (0..2).any { col ->
+                        val c = row.getOrNull(col)?.trim().orEmpty()
+                        sectionBoundaryRegex.find(c) != null || genericSectionKeywordRegex.containsMatchIn(c)
+                    }
+                    if (hasMarker || (hasGroupOrSectionHdr && hasOnlyLabel)) idx else null
+                }.sorted()
+                val collected = mutableListOf<Int>()
+                for (startSec in markerSections) {
+                    val nextSec = allSectionLike.firstOrNull { it > startSec } ?: rawRows.size
+                    val loopStart = (startSec + 1).coerceAtLeast(safeDataStart)
+                    for (rIdx in loopStart until nextSec) {
+                        val nm = rawRows[rIdx].getOrNull(nameCol)?.trim().orEmpty()
+                        if (nm.isNotBlank() &&
+                            !nm.lowercase().startsWith("итого") &&
+                            !nm.lowercase().startsWith("средн") &&
+                            !nm.lowercase().startsWith("макс")
+                        ) {
+                            collected.add(rIdx)
+                        }
+                    }
+                }
+                if (collected.isNotEmpty()) return collected.distinct()
+            }
+            // Do NOT silently fall back to the entire sheet under a mistyped/unmatched custom marker.
+            return emptyList()
+        }
+
         if (groupCol != null && userGroupCode.isNotBlank()) {
-            val matching = dataRows.filter { row ->
-                val cell = row.cells.getOrNull(groupCol)?.trim().orEmpty()
+            val matching = validStudentIndices.filter { idx ->
+                val cell = rawRows[idx].getOrNull(groupCol)?.trim().orEmpty()
                 FuzzyNameMatcher.groupsMatch(cell, userGroupCode)
             }
             if (matching.isNotEmpty()) return matching
@@ -794,7 +939,7 @@ object CanonicalSheetApplier {
                 targetSectionIdx
             } else if (userFullName.isNotBlank()) {
                 val userRowIdx = rawRows.indexOfFirst { r ->
-                    FuzzyNameMatcher.matchScore(userFullName, r.getOrNull(mapping.nameColumnIndex).orEmpty()) >= 0.82
+                    FuzzyNameMatcher.matchScore(userFullName, r.getOrNull(nameCol).orEmpty()) >= 0.82
                 }
                 sectionHeaders.indexOfLast { (rowIdx, _) -> rowIdx < userRowIdx }
             } else {
@@ -803,19 +948,36 @@ object CanonicalSheetApplier {
             if (resolvedSectionIdx >= 0) {
                 val startRow = sectionHeaders[resolvedSectionIdx].first + 1
                 val endRow = sectionHeaders.getOrNull(resolvedSectionIdx + 1)?.first ?: rawRows.size
-                val sectionRows = indexedRows.subList(startRow.coerceAtMost(indexedRows.size), endRow.coerceAtMost(indexedRows.size))
                 val sectionIndices = sectionHeaders.map { it.first }.toSet()
-                return sectionRows.filter { row ->
-                    row.sheetRowIndex !in sectionIndices &&
-                        row.cells.getOrNull(mapping.nameColumnIndex)?.isNotBlank() == true
+                return (startRow.coerceAtMost(rawRows.size) until endRow.coerceAtMost(rawRows.size)).filter { idx ->
+                    idx !in sectionIndices && rawRows[idx].getOrNull(nameCol)?.isNotBlank() == true
                 }
             }
         }
 
-        return dataRows.filter { row ->
-            val name = row.cells.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
-            name.isNotBlank() && !name.lowercase().startsWith("итого")
-        }
+        return validStudentIndices
+    }
+
+    private fun filterRowsForGroup(
+        indexedRows: List<IndexedRow>,
+        rawRows: List<List<String>>,
+        mapping: SheetSchemaMapping,
+        userFullName: String,
+        userGroupCode: String,
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
+    ): List<IndexedRow> {
+        val selectedIndices = selectCohortRowsByIndices(
+            rawRows = rawRows,
+            dataStart = mapping.dataStartRow,
+            nameCol = mapping.nameColumnIndex,
+            groupCol = mapping.groupColumnIndex,
+            userFullName = userFullName,
+            userGroupCode = userGroupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
+        )
+        return selectedIndices.mapNotNull { idx -> indexedRows.getOrNull(idx) }
     }
 
     private fun findTargetStudentRow(

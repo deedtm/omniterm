@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var fullName: String = ""
     @State private var groupCode: String = ""
     @State private var globalNotes: String = ""
+    @State private var hasTermEnd: Bool = false
+    @State private var termEndDate: Date = Date()
     @State private var anonymizeCloud: Bool = true
 
     @State private var selectedProvider: ProviderType = .deepseek
@@ -34,16 +36,24 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 // Profile
-                Section("Профиль студента") {
+                Section {
                     TextField("ФИО (для поиска в таблицах)", text: $fullName)
                     TextField("Группа", text: $groupCode)
                         .textInputAutocapitalization(.characters)
                     TextField("Общие учебные заметки", text: $globalNotes, axis: .vertical)
                         .lineLimit(2...4)
+                    Toggle("Конец семестра (начало сессии)", isOn: $hasTermEnd)
+                    if hasTermEnd {
+                        DatePicker("Последний день учёбы", selection: $termEndDate, displayedComponents: .date)
+                    }
                     Toggle("Маскировать ФИО и группу в облачных промптах", isOn: $anonymizeCloud)
                     Button("Сохранить профиль") {
                         Task { await saveProfile() }
                     }
+                } header: {
+                    Text("Профиль студента")
+                } footer: {
+                    Text("После даты конца семестра еженедельные окна сдачи не показываются.")
                 }
 
                 // AI Provider
@@ -213,6 +223,13 @@ struct SettingsView: View {
         fullName = p.fullName
         groupCode = p.groupCode
         globalNotes = p.globalStudyNotes
+        if let termEnd = p.termEndEpochDay {
+            hasTermEnd = true
+            termEndDate = OmniDateFormat.dateFromEpochDay(termEnd.int64Value)
+        } else {
+            hasTermEnd = false
+            termEndDate = Date()
+        }
         anonymizeCloud = p.anonymizeCloudPrompts
         let active = store.llmConfig.activeProvider
         selectedProvider = active == .aicoreLocal ? .deepseek : active
@@ -230,12 +247,12 @@ struct SettingsView: View {
     }
 
     private func saveProfile() async {
-        let current = store.dashboard.profile
+        let termEnd: KotlinLong? = hasTermEnd ? KotlinLong(value: OmniDateFormat.epochDayFromDate(termEndDate)) : nil
         let updated = StudentProfile(
             fullName: fullName.trimmingCharacters(in: .whitespacesAndNewlines),
             groupCode: groupCode.trimmingCharacters(in: .whitespacesAndNewlines),
             globalStudyNotes: globalNotes.trimmingCharacters(in: .whitespacesAndNewlines),
-            termEndEpochDay: current.termEndEpochDay,
+            termEndEpochDay: termEnd,
             anonymizeCloudPrompts: anonymizeCloud,
             onboardingCompleted: true
         )

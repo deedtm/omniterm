@@ -81,6 +81,7 @@ data class SubjectDetailUiState(
     val isBlueprintAiCompiled: Boolean = false,
     val llmConfig: LlmProviderConfig = LlmProviderConfig(),
     val anonymizeCloudPrompts: Boolean = true,
+    val termEndEpochDay: Long? = null,
     val linkedTelegramStreams: List<TelegramChatStream> = emptyList(),
     val allTelegramStreams: List<TelegramChatStream> = emptyList(),
     val telegramBindings: Map<String, String> = emptyMap(),
@@ -226,6 +227,7 @@ class SubjectDetailViewModel(
             isBlueprintAiCompiled = subj?.rules?.blueprint?.let { it.generatedBy != "HEURISTIC" && it.version >= 2 } == true,
             llmConfig = llmCfg,
             anonymizeCloudPrompts = s.profile.anonymizeCloudPrompts,
+            termEndEpochDay = s.profile.termEndEpochDay,
             linkedTelegramStreams = linkedStreams,
             allTelegramStreams = tgStreams,
             telegramBindings = tgBindings,
@@ -254,10 +256,15 @@ class SubjectDetailViewModel(
         examEpochDay: Long?,
         submissionDays: List<Int>,
         iconKey: String? = uiState.value.subject?.rules?.iconKey,
+        filterByAcademicGroup: Boolean = uiState.value.subject?.rules?.filterByAcademicGroup ?: true,
+        customCohortMarker: String = uiState.value.subject?.rules?.customCohortMarker.orEmpty(),
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
             val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
+            val resolvedMarker = customCohortMarker.trim()
+            val cohortChanged = subj.rules.filterByAcademicGroup != filterByAcademicGroup ||
+                subj.rules.customCohortMarker.trim() != resolvedMarker
             val resolvedTarget = if (assessmentFormat == AssessmentFormat.PASS_FAIL) {
                 "Зачёт"
             } else {
@@ -272,11 +279,27 @@ class SubjectDetailViewModel(
                     rules = subj.rules.copy(
                         assessmentFormat = assessmentFormat,
                         iconKey = iconKey,
+                        filterByAcademicGroup = filterByAcademicGroup,
+                        customCohortMarker = resolvedMarker,
                         blueprint = subj.rules.blueprint?.copy(assessmentFormat = assessmentFormat),
                     ),
                 ),
             )
-            _events.tryEmit("Предмет обновлён")
+            if (cohortChanged) {
+                val sheetSources = uiState.value.sources.filter {
+                    it.type == SourceType.GOOGLE_SHEET_GRADES || it.type == SourceType.GOOGLE_SHEET_SYLLABUS
+                }
+                if (sheetSources.isNotEmpty()) {
+                    sheetSources.forEach { src ->
+                        syncSource(src.id, allowLlmNormalization = false)
+                    }
+                    _events.tryEmit("Предмет и выборка в таблицах обновлены")
+                } else {
+                    _events.tryEmit("Предмет обновлён")
+                }
+            } else {
+                _events.tryEmit("Предмет обновлён")
+            }
         }
     }
 
@@ -353,6 +376,101 @@ class SubjectDetailViewModel(
     fun deleteMemory(memoryId: String) {
         viewModelScope.launch {
             subjectMemoryRepository.delete(memoryId)
+        }
+    }
+
+    fun deleteMemories(memoryIds: List<String>) {
+        if (memoryIds.isEmpty()) return
+        viewModelScope.launch {
+            subjectMemoryRepository.deleteMany(memoryIds)
+            _events.tryEmit("Удалено заметок: ${memoryIds.size}")
+        }
+    }
+
+    fun deleteAllMemories() {
+        viewModelScope.launch {
+            subjectMemoryRepository.deleteAllForSubject(subjectId)
+            _events.tryEmit("Заметки курса очищены")
+        }
+    }
+
+    fun dismissSheetTask(taskTitle: String) {
+        val clean = taskTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
+            val existing = subj.rules.dismissedSheetTaskTitles
+            if (existing.none { it.equals(clean, ignoreCase = true) }) {
+                subjectRepository.upsertSubject(
+                    subj.copy(rules = subj.rules.copy(dismissedSheetTaskTitles = existing + clean)),
+                )
+            }
+            _events.tryEmit("Пункт скрыт")
+        }
+    }
+
+    fun restoreAllDismissedSheetTasks() {
+        viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
+            if (subj.rules.dismissedSheetTaskTitles.isNotEmpty()) {
+                subjectRepository.upsertSubject(
+                    subj.copy(rules = subj.rules.copy(dismissedSheetTaskTitles = emptyList())),
+                )
+                _events.tryEmit("Скрытые пункты возвращены")
+            }
+        }
+    }
+
+    fun clearGradeSummary(sourceId: String) {
+        viewModelScope.launch {
+            sourceRepository.clearGradeSummary(sourceId)
+            _events.tryEmit("Данные таблицы очищены")
+        }
+    }
+
+    fun clearGradeAiNote(sourceId: String) {
+        viewModelScope.launch {
+            sourceRepository.clearGradeAiNote(sourceId)
+            _events.tryEmit("Комментарий ИИ убран")
+        }
+    }
+
+    fun clearCourseGradingSummary() {
+        viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
+            subjectRepository.upsertSubject(
+                subj.copy(
+                    rules = subj.rules.copy(
+                        gradingSystem = "",
+                        blueprint = subj.rules.blueprint?.copy(gradingSummary = ""),
+                    ),
+                ),
+            )
+            _events.tryEmit("Описание системы оценивания очищено")
+        }
+    }
+
+    fun resetCourseBlueprint() {
+        viewModelScope.launch {
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: return@launch
+            subjectRepository.upsertSubject(
+                subj.copy(
+                    rules = subj.rules.copy(
+                        blueprint = null,
+                        gradingSystem = "",
+                        checkingFormat = "",
+                        passThreshold = "",
+                    ),
+                ),
+            )
+            _events.tryEmit("ИИ-настройка курса сброшена")
+        }
+    }
+
+    fun clearMaterialSummary(sourceId: String) {
+        viewModelScope.launch {
+            sourceRepository.clearMaterialSummary(sourceId)
+            _events.tryEmit("Сводка очищена")
         }
     }
 

@@ -187,6 +187,36 @@ class SourceRepositoryImpl(
     override fun observeAllMaterialIndices(): Flow<List<CanonicalMaterialIndex>> =
         materialDigestDao.observeAll().map { list -> list.mapNotNull { it.toDomain() } }
 
+    override suspend fun clearGradeSummary(sourceId: String) = withContext(dispatchers.io) {
+        gradeSnapshotDao.deleteBySourceId(sourceId)
+        groupRosterDao.deleteBySourceId(sourceId)
+    }
+
+    override suspend fun clearGradeAiNote(sourceId: String) = withContext(dispatchers.io) {
+        val entity = gradeSnapshotDao.getBySourceId(sourceId) ?: return@withContext
+        val domain = entity.toDomain() ?: return@withContext
+        gradeSnapshotDao.upsert(domain.copy(aiSummaryNote = "").toEntity(entity.subjectId))
+    }
+
+    override suspend fun clearMaterialSummary(sourceId: String) = withContext(dispatchers.io) {
+        val entity = materialDigestDao.getBySourceId(sourceId) ?: return@withContext
+        val domain = entity.toDomain() ?: return@withContext
+        val cleared = domain.copy(
+            compactSummary = "",
+            topics = emptyList(),
+            rulesExtracted = emptyList(),
+            tocOutline = emptyList(),
+            normalizedBy = "DETERMINISTIC",
+        )
+        materialDigestDao.upsert(
+            cleared.toEntity(
+                subjectId = entity.subjectId,
+                compactTextCache = entity.compactTextCache,
+                updatedAtEpochMs = entity.updatedAtEpochMs,
+            ),
+        )
+    }
+
     override suspend fun syncSource(
         sourceId: String,
         allowLlmNormalization: Boolean,
@@ -255,15 +285,29 @@ class SourceRepositoryImpl(
                 provider = providerType,
                 modelId = modelId,
                 summarizeSuccess = { m ->
-                    val scoreRef = m.pinnedScoreCell?.a1Ref ?: m.pinnedSumScoreCells.firstOrNull()?.a1Ref
-                    val gradeRef = m.pinnedGradeCell?.a1Ref
-                    listOfNotNull(scoreRef?.let { "Балл $it" }, gradeRef?.let { "Оценка $it" })
-                        .joinToString(" · ")
-                        .ifBlank { "Ячейки закреплены" }
+                    if (m.sheetKind == SheetKind.SYLLABUS_TABLE) {
+                        "Программа / без баллов"
+                    } else {
+                        val scoreRef = m.pinnedScoreCell?.a1Ref ?: m.pinnedSumScoreCells.firstOrNull()?.a1Ref
+                        val gradeRef = m.pinnedGradeCell?.a1Ref
+                        val admRef = m.pinnedAdmissionCell?.a1Ref
+                        listOfNotNull(
+                            scoreRef?.let { "Балл $it" },
+                            gradeRef?.let { "Оценка $it" },
+                            admRef?.let { "Статус $it" },
+                        ).joinToString(" · ").ifBlank {
+                            when {
+                                m.useColorBasedEvaluation -> "Оценка по цвету"
+                                m.totalScoreMode == TotalScoreMode.NONE -> "Таблица без учёта баллов"
+                                else -> "Ячейки закреплены"
+                            }
+                        }
+                    }
                 },
             ) {
+                val effectiveGroupCode = if (subject?.rules?.filterByAcademicGroup == false) "" else profile.groupCode
                 val fetched = runCatching {
-                    fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+                    fetchGoogleSheet(source.location, source.selectedTab, effectiveGroupCode)
                 }.getOrElse { ex ->
                     return@runExclusive AppResult.Failure(AppError.Network(ex.message ?: "Ошибка загрузки таблицы"))
                 }
@@ -350,9 +394,11 @@ class SourceRepositoryImpl(
     ): AppResult<CanonicalGradeSummary?> = withContext(dispatchers.io) {
         val source = dataSourceDao.getById(sourceId)?.toDomain()
             ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
+        val subject = subjectDao.getById(source.subjectId)?.toDomain()
         val profile = preferencesStore.observeProfile().first()
+        val effectiveGroupCode = if (subject?.rules?.filterByAcademicGroup == false) "" else profile.groupCode
         val fetched = runCatching {
-            fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+            fetchGoogleSheet(source.location, source.selectedTab, effectiveGroupCode)
         }.getOrElse {
             return@withContext AppResult.Failure(AppError.Network(it.message ?: "Ошибка загрузки таблицы"))
         }
@@ -1387,8 +1433,10 @@ class SourceRepositoryImpl(
         val today = DateTimeUtils.currentLocalDate()
 
         sheetSources.forEach { src ->
+            val srcSubject = subjectDao.getById(src.subjectId)?.toDomain()
+            val effectiveGroupCode = if (srcSubject?.rules?.filterByAcademicGroup == false) "" else profile.groupCode
             val fetched = runCatching {
-                fetchGoogleSheet(src.location, src.selectedTab, profile.groupCode)
+                fetchGoogleSheet(src.location, src.selectedTab, effectiveGroupCode)
             }.getOrElse { ex ->
                 logger.error("BlueprintCompile", "Не удалось загрузить таблицу «${src.title}»: ${ex.message}")
                 return@forEach
@@ -1848,7 +1896,9 @@ class SourceRepositoryImpl(
         now: Long,
         allowAiSheetEvaluation: Boolean = false,
     ): DataSource {
-        val fetched = fetchGoogleSheet(source.location, source.selectedTab, profile.groupCode)
+        val subject = subjectDao.getById(source.subjectId)?.toDomain()
+        val effectiveGroupCode = if (subject?.rules?.filterByAcademicGroup == false) "" else profile.groupCode
+        val fetched = fetchGoogleSheet(source.location, source.selectedTab, effectiveGroupCode)
         val existingMapping = source.schemaMappingJson?.let {
             runCatching { dataJson.decodeFromString<SheetSchemaMapping>(it) }.getOrNull()
         }
@@ -2116,6 +2166,9 @@ class SourceRepositoryImpl(
             subjectMemoryDao.observeBySubject(it.id).first().map { m -> m.toDomain() }
         }.orEmpty()
 
+        val filterByAcademicGroup = subject?.rules?.filterByAcademicGroup ?: true
+        val customCohortMarker = subject?.rules?.customCohortMarker.orEmpty()
+
         val deterministicSummary = CanonicalSheetApplier.apply(
             sourceId = source.id,
             sourceTitle = source.title,
@@ -2127,6 +2180,8 @@ class SourceRepositoryImpl(
             nowEpochMs = now,
             cellColors = fetched.cellColors,
             secondaryTabs = fetched.secondaryTabs,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
         )
 
         val groupSlice = io.github.deedtm.omniterm.data.parser.sheets.GroupSliceExtractor.extract(
@@ -2136,6 +2191,8 @@ class SourceRepositoryImpl(
             sampleFormulasByCol = fetched.sampleFormulasByCol,
             userFullName = profile.fullName,
             userGroupCode = profile.groupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
         )
         val rulesFingerprint = subject?.let { s ->
             val memSig = subjectMemories
@@ -2146,9 +2203,12 @@ class SourceRepositoryImpl(
         }.orEmpty()
         val effectiveSliceHash = ContentHasher.sha256("${groupSlice.sliceHash}|$rulesFingerprint")
 
-        val sheetNeedsAi = forceAiReevaluate ||
-            deterministicSummary.studentScore == null ||
-            (mapping.totalScoreMode == TotalScoreMode.SINGLE_COLUMN && mapping.totalScoreColumnIndex == null)
+        val sheetNeedsAi = forceAiReevaluate || (
+            mapping.totalScoreMode != TotalScoreMode.NONE && (
+                deterministicSummary.studentScore == null ||
+                    (mapping.totalScoreMode == TotalScoreMode.SINGLE_COLUMN && mapping.totalScoreColumnIndex == null)
+                )
+            )
 
         val aiEvaluatedSummary: CanonicalGradeSummary? = if (
             allowAiSheetEvaluation &&
@@ -2209,10 +2269,14 @@ class SourceRepositoryImpl(
                 userGroupCode = profile.groupCode,
                 nowEpochMs = now,
                 cellColors = fetched.cellColors,
+                filterByAcademicGroup = filterByAcademicGroup,
+                customCohortMarker = customCohortMarker,
             )
         }.getOrNull()
-        if (roster != null) {
+        if (roster != null && roster.rankedCount > 0) {
             groupRosterDao.upsert(roster.toEntity())
+        } else {
+            groupRosterDao.deleteBySourceId(source.id)
         }
 
         val extraSummaries = mutableListOf<String>()
@@ -2253,6 +2317,8 @@ class SourceRepositoryImpl(
                 previousScore = null,
                 nowEpochMs = now,
                 cellColors = tabColors,
+                filterByAcademicGroup = filterByAcademicGroup,
+                customCohortMarker = customCohortMarker,
             )
             val targetPresentInRoster = !isRosterTab || tabSummary.matchedStudentDisplay.isNotBlank()
             if (!targetPresentInRoster) {

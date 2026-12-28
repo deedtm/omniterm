@@ -2,6 +2,7 @@ package io.github.deedtm.omniterm.domain
 
 import io.github.deedtm.omniterm.domain.engine.IcsCalendarExporter
 import io.github.deedtm.omniterm.domain.engine.WeekOverloadCalculator
+import io.github.deedtm.omniterm.domain.usecase.ObserveDashboardUseCase
 import io.github.deedtm.omniterm.domain.model.CalendarEventKind
 import io.github.deedtm.omniterm.domain.model.CalendarScheduleItem
 import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
@@ -70,5 +71,67 @@ class WeekOverloadAndIcsTest {
         ics.split("\r\n").filter { it.isNotEmpty() }.forEach { line ->
             assertTrue(line.encodeToByteArray().size <= 75, "Line exceeded 75 UTF-8 octets: $line")
         }
+    }
+
+    @Test
+    fun `hides weekly submission windows after term end while keeping exams`() {
+        val today = 20_400L
+        val termEnd = today + 3L
+        val examDay = today + 10L
+        val subj = Subject(
+            id = "s1",
+            name = "Матан",
+            submissionDaysOfWeek = listOf(1, 2, 3, 4, 5, 6, 7),
+            examEpochDay = examDay,
+        )
+
+        val horizon = WeekOverloadCalculator.buildHorizon(
+            subjects = listOf(subj),
+            checklist = emptyList(),
+            metrics = emptyList(),
+            todayEpochDay = today,
+            weeksBefore = 0,
+            weeksAfter = 3,
+            termEndEpochDay = termEnd,
+        )
+        val allItems = horizon.flatMap { w -> w.days.flatMap { it.items } }
+        val submissions = allItems.filter { it.kind == CalendarEventKind.SUBMISSION_WINDOW }
+        val exams = allItems.filter { it.kind == CalendarEventKind.EXAM }
+
+        assertTrue(submissions.isNotEmpty())
+        assertTrue(submissions.all { it.epochDay <= termEnd })
+        assertEquals(1, exams.size)
+        assertEquals(examDay, exams.first().epochDay)
+
+        assertEquals(
+            null,
+            ObserveDashboardUseCase.computeDaysUntilNextSubmission(
+                submissionDaysOfWeek = listOf(1, 2, 3, 4, 5, 6, 7),
+                todayIsoDow = 1,
+                todayEpochDay = termEnd + 1L,
+                classesEndEpochDay = termEnd,
+                examEpochDay = examDay,
+            ),
+        )
+        assertEquals(
+            null,
+            ObserveDashboardUseCase.computeDaysUntilNextSubmission(
+                submissionDaysOfWeek = listOf(5),
+                todayIsoDow = 1,
+                todayEpochDay = today,
+                classesEndEpochDay = today + 2L,
+                examEpochDay = examDay,
+            ),
+        )
+        assertEquals(
+            2,
+            ObserveDashboardUseCase.computeDaysUntilNextSubmission(
+                submissionDaysOfWeek = listOf(3),
+                todayIsoDow = 1,
+                todayEpochDay = today,
+                classesEndEpochDay = today + 5L,
+                examEpochDay = examDay,
+            ),
+        )
     }
 }

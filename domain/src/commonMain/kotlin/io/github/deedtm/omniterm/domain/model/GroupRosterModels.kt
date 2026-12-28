@@ -46,3 +46,74 @@ data class GroupRosterSnapshot(
     val histogram: List<ScoreHistogramBucket> = emptyList(),
     val updatedAtEpochMs: Long = 0L,
 )
+
+/**
+ * Single-page cross-subject summary row for the current user's own results.
+ * Peer-derived metrics (rank/median/delta) are strictly local-only.
+ */
+@Serializable
+data class SubjectPersonalResultRow(
+    val subjectId: String,
+    val subjectName: String,
+    val colorHex: Long,
+    val isCompleted: Boolean,
+    val finalResultLabel: String = "",
+    val score: Double? = null,
+    val maxScore: Double? = null,
+    val gradeLabel: String = "",
+    val admissionStatus: String = "",
+    val groupMedian: Double? = null,
+    val deltaFromMedian: Double? = null,
+    val groupMax: Double? = null,
+    val rank: Int? = null,
+    val rankedCount: Int = 0,
+    val percentile: Float? = null,
+    val roster: GroupRosterSnapshot? = null,
+)
+
+@Serializable
+data class PeerSubjectScore(
+    val subjectId: String,
+    val subjectName: String,
+    val score: Double? = null,
+    val maxScore: Double? = null,
+    val gradeLabel: String = "",
+    val rank: Int = 0,
+    val rankedCount: Int = 0,
+    val percentile: Float? = null,
+    val currentUserScore: Double? = null,
+    val currentUserRank: Int? = null,
+    val deltaVsCurrentUser: Double? = null,
+)
+
+@Serializable
+data class AggregatedGroupPeer(
+    val peerKey: String,
+    val overallRank: Int,
+    val displayName: String,
+    val anonymizedLabel: String,
+    val isCurrentUser: Boolean,
+    val subjectsCoveredCount: Int,
+    val totalGroupSubjectsCount: Int,
+    val averagePercentile: Float,
+    val averageRank: Float? = null,
+    val subjectScores: List<PeerSubjectScore> = emptyList(),
+)
+
+/**
+ * Strictly LOCAL-ONLY cross-subject overview for the "Итоги и группа" view.
+ */
+@Serializable
+data class GroupSemesterOverview(
+    val groupCode: String = "",
+    val personalResults: List<SubjectPersonalResultRow> = emptyList(),
+    val rankedPeers: List<AggregatedGroupPeer> = emptyList(),
+    val rostersBySubject: List<GroupRosterSnapshot> = emptyList(),
+    val subjectNamesById: Map<String, String> = emptyMap(),
+    val currentUserOverallRank: Int? = null,
+    val totalRankedPeers: Int = 0,
+    val currentUserAveragePercentile: Float? = null,
+    val subjectsAboveMedianCount: Int = 0,
+    val subjectsWithMedianCount: Int = 0,
+    val subjectsWithGroupDataCount: Int = 0,
+)

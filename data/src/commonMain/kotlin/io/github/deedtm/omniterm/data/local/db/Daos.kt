@@ -59,6 +59,9 @@ interface GradeSnapshotDao {
 
     @Upsert
     suspend fun upsert(entity: GradeSnapshotEntity)
+
+    @Query("DELETE FROM grade_snapshots WHERE sourceId = :sourceId")
+    suspend fun deleteBySourceId(sourceId: String)
 }
 
 @Dao
@@ -74,6 +77,9 @@ interface MaterialDigestDao {
 
     @Upsert
     suspend fun upsert(entity: MaterialDigestEntity)
+
+    @Query("DELETE FROM material_digests WHERE sourceId = :sourceId")
+    suspend fun deleteBySourceId(sourceId: String)
 }
 
 @Dao
@@ -240,8 +246,14 @@ interface SubjectMemoryDao {
     @Query("DELETE FROM subject_memory WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM subject_memory WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     @Query("DELETE FROM subject_memory WHERE subjectId = :subjectId")
     suspend fun deleteBySubjectId(subjectId: String)
+
+    @Query("DELETE FROM subject_memory WHERE subjectId IS NULL")
+    suspend fun deleteGeneralAll()
 }
 
 @Dao
@@ -288,6 +300,9 @@ interface GradeHistoryDao {
 
 @Dao
 interface GroupRosterDao {
+    @Query("SELECT * FROM group_rosters ORDER BY updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<GroupRosterEntity>>
+
     @Query("SELECT * FROM group_rosters WHERE subjectId = :subjectId ORDER BY updatedAtEpochMs DESC")
     fun observeBySubject(subjectId: String): Flow<List<GroupRosterEntity>>
 

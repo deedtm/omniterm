@@ -44,6 +44,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,6 +64,7 @@ import io.github.deedtm.omniterm.designsystem.theme.LocalSemanticColors
 import io.github.deedtm.omniterm.domain.model.CalendarEventKind
 import io.github.deedtm.omniterm.domain.model.CalendarScheduleItem
 import io.github.deedtm.omniterm.domain.model.OverloadLevel
+import io.github.deedtm.omniterm.presentation.components.OmniDatePickerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,6 +90,7 @@ fun WeekCalendarScreen(
     var selectedWeekIdx by remember(state.weeks.size) {
         mutableIntStateOf(if (state.weeks.size > 1) 1 else 0)
     }
+    var showTermEndPicker by remember { mutableStateOf(false) }
     val selectedWeek = state.weeks.getOrNull(selectedWeekIdx.coerceIn(0, (state.weeks.size - 1).coerceAtLeast(0)))
 
     val saveIcsLauncher = rememberLauncherForActivityResult(
@@ -138,6 +141,15 @@ fun WeekCalendarScreen(
                 },
                 actions = {
                     FilledTonalIconButton(
+                        onClick = { showTermEndPicker = true },
+                    ) {
+                        Icon(
+                            Icons.Outlined.CalendarMonth,
+                            contentDescription = "Конец семестра (начало сессии)",
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    FilledTonalIconButton(
                         onClick = { saveIcsLauncher.launch("omniterm-schedule.ics") },
                     ) {
                         Icon(
@@ -165,6 +177,47 @@ fun WeekCalendarScreen(
                     )
                 }
                 return@LazyColumn
+            }
+
+            item(key = "term_end_pill") {
+                val termEnd = state.termEndEpochDay
+                val isSession = termEnd != null && state.todayEpochDay > termEnd
+                Surface(
+                    onClick = { showTermEndPicker = true },
+                    shape = CircleShape,
+                    color = if (isSession) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isSession) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = when {
+                                termEnd == null -> "Задать конец семестра"
+                                isSession -> "Сессия (с ${DateTimeUtils.formatRuDate(termEnd)}) · окна скрыты"
+                                else -> "Учёба до ${DateTimeUtils.formatRuDate(termEnd)}"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
             // 8-week overload horizontal selector strip
@@ -306,6 +359,28 @@ fun WeekCalendarScreen(
                 }
             }
         }
+    }
+
+    if (showTermEndPicker) {
+        OmniDatePickerDialog(
+            initialEpochDay = state.termEndEpochDay,
+            title = "Конец семестра (начало сессии)",
+            onDateSelected = { picked ->
+                viewModel.setTermEndEpochDay(picked)
+                showTermEndPicker = false
+                scope.launch {
+                    snackbar.showSnackbar("Конец семестра: ${DateTimeUtils.formatRuDate(picked)}")
+                }
+            },
+            onClear = {
+                viewModel.setTermEndEpochDay(null)
+                showTermEndPicker = false
+                scope.launch {
+                    snackbar.showSnackbar("Дата конца семестра сброшена")
+                }
+            },
+            onDismiss = { showTermEndPicker = false },
+        )
     }
 }
 

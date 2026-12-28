@@ -30,6 +30,7 @@ import io.github.deedtm.omniterm.domain.model.AiStudyPlan
 import io.github.deedtm.omniterm.domain.model.ChangeEvent
 import io.github.deedtm.omniterm.domain.model.DiagnosticLogEntry
 import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.engine.GroupOverviewAggregator
 import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
 import io.github.deedtm.omniterm.domain.model.LlmAvailability
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
@@ -382,6 +383,21 @@ class SubjectMemoryRepositoryImpl(
     override suspend fun delete(memoryId: String) {
         memoryDao.deleteById(memoryId)
     }
+
+    override suspend fun deleteMany(memoryIds: List<String>) {
+        if (memoryIds.isEmpty()) return
+        memoryIds.distinct().chunked(100).forEach { chunk ->
+            memoryDao.deleteByIds(chunk)
+        }
+    }
+
+    override suspend fun deleteAllForSubject(subjectId: String?) {
+        if (subjectId == null) {
+            memoryDao.deleteGeneralAll()
+        } else {
+            memoryDao.deleteBySubjectId(subjectId)
+        }
+    }
 }
 
 class AnalyticsRepositoryImpl(
@@ -410,5 +426,12 @@ class AnalyticsRepositoryImpl(
         gradeHistoryDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     override fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>> =
-        groupRosterDao.observeBySubject(subjectId).map { list -> list.mapNotNull { it.toDomain() } }
+        groupRosterDao.observeBySubject(subjectId).map { list ->
+            list.mapNotNull { it.toDomain()?.let(GroupOverviewAggregator::normalizeRosterDenseRanks) }
+        }
+
+    override fun observeAllGroupRosters(): Flow<List<GroupRosterSnapshot>> =
+        groupRosterDao.observeAll().map { list ->
+            list.mapNotNull { it.toDomain()?.let(GroupOverviewAggregator::normalizeRosterDenseRanks) }
+        }
 }

@@ -89,6 +89,9 @@ data class AcademicRules(
     val iconKey: String? = null,
     val lifecycleStatus: CourseLifecycleStatus = CourseLifecycleStatus.ACTIVE,
     val finalResultLabel: String = "",
+    val filterByAcademicGroup: Boolean = true,
+    val customCohortMarker: String = "",
+    val dismissedSheetTaskTitles: List<String> = emptyList(),
 )
 
 @Serializable

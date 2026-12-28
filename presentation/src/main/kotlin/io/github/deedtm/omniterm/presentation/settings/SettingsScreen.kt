@@ -320,8 +320,13 @@ fun SettingsScreen(
                             Icon(Icons.Outlined.Event, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = termEndEpochDay?.let { "Семестр до ${formatEpochDayWithCountdown(it)}" }
-                                    ?: "Конец семестра",
+                                text = termEndEpochDay?.let { end ->
+                                    if (java.time.LocalDate.now().toEpochDay() > end) {
+                                        "Сессия (с ${io.github.deedtm.omniterm.core.time.DateTimeUtils.formatRuDate(end)})"
+                                    } else {
+                                        "Учёба до ${formatEpochDayWithCountdown(end)}"
+                                    }
+                                } ?: "Конец семестра (начало сессии)",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -332,6 +337,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Text(
+                        text = "После этой даты еженедельные окна сдачи скрываются",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     OutlinedTextField(
                         value = globalNotes,
                         onValueChange = { globalNotes = it },
@@ -832,12 +842,31 @@ fun SettingsScreen(
     if (showTermDatePicker) {
         OmniDatePickerDialog(
             initialEpochDay = termEndEpochDay,
+            title = "Конец семестра (начало сессии)",
             onDateSelected = {
                 termEndEpochDay = it
+                viewModel.saveProfile(
+                    state.profile.copy(
+                        fullName = fullName.trim(),
+                        groupCode = groupCode.trim(),
+                        termEndEpochDay = it,
+                        globalStudyNotes = globalNotes.trim(),
+                        anonymizeCloudPrompts = anonymizeCloud,
+                    ),
+                )
                 showTermDatePicker = false
             },
             onClear = {
                 termEndEpochDay = null
+                viewModel.saveProfile(
+                    state.profile.copy(
+                        fullName = fullName.trim(),
+                        groupCode = groupCode.trim(),
+                        termEndEpochDay = null,
+                        globalStudyNotes = globalNotes.trim(),
+                        anonymizeCloudPrompts = anonymizeCloud,
+                    ),
+                )
                 showTermDatePicker = false
             },
             onDismiss = { showTermDatePicker = false },

@@ -11,6 +11,9 @@ struct SubjectsView: View {
     @State private var deepLinkSubject: Subject? = nil
     @State private var showDeepLinkSubject = false
     @State private var searchText = ""
+    @State private var selectedSection = 0
+    @State private var groupHideNames = false
+    @State private var groupSelectedSubjectId: String? = nil
 
     private var filteredStatuses: [DashboardSubjectStatus] {
         let all = store.dashboard.subjectStatuses
@@ -34,8 +37,26 @@ struct SubjectsView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if store.dashboard.subjects.isEmpty {
+            VStack(spacing: 0) {
+                if !store.dashboard.subjects.isEmpty {
+                    Picker("Раздел", selection: $selectedSection) {
+                        Text("Курсы").tag(0)
+                        Text("Итоги и группа").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+
+                Group {
+                    if selectedSection == 1 && !store.dashboard.subjects.isEmpty {
+                        GroupOverviewView(
+                            overview: store.groupOverview,
+                            subjectsById: Dictionary(uniqueKeysWithValues: store.dashboard.subjects.map { ($0.id, $0) }),
+                            hideNames: $groupHideNames,
+                            selectedSubjectId: $groupSelectedSubjectId
+                        )
+                    } else if store.dashboard.subjects.isEmpty {
                     ContentUnavailableView {
                         Label("Нет предметов", systemImage: "books.vertical")
                     } description: {
@@ -148,7 +169,8 @@ struct SubjectsView: View {
                     }
                 }
             }
-            .navigationTitle("Курсы")
+            }
+            .navigationTitle(selectedSection == 1 && !store.dashboard.subjects.isEmpty ? "Итоги и группа" : "Курсы")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -227,6 +249,8 @@ struct SubjectEditorSheet: View {
     @State private var gradingSystem: String = ""
     @State private var passThreshold: String = ""
     @State private var freeformNotes: String = ""
+    @State private var filterByAcademicGroup: Bool = true
+    @State private var customCohortMarker: String = ""
     @State private var isSaving: Bool = false
 
     var body: some View {
@@ -269,6 +293,21 @@ struct SubjectEditorSheet: View {
                     }
                 }
 
+                Section {
+                    Toggle("Учитывать учебную группу", isOn: $filterByAcademicGroup)
+                    if !filterByAcademicGroup {
+                        TextField("Отличительный признак (необязательно)", text: $customCohortMarker)
+                    }
+                } header: {
+                    Text("Выборка в таблицах")
+                } footer: {
+                    if filterByAcademicGroup {
+                        Text("В рейтинге и медиане учитывается только ваша учебная группа.")
+                    } else {
+                        Text("Например, поток, преподаватель или трек. Если оставить пустым — учитываются все студенты.")
+                    }
+                }
+
                 Section("Правила курса (для ИИ)") {
                     TextField("Система оценивания", text: $gradingSystem, axis: .vertical)
                         .lineLimit(2...4)
@@ -305,6 +344,8 @@ struct SubjectEditorSheet: View {
                 gradingSystem = existing.rules.gradingSystem
                 passThreshold = existing.rules.passThreshold
                 freeformNotes = existing.rules.freeformNotes
+                filterByAcademicGroup = existing.rules.filterByAcademicGroup
+                customCohortMarker = existing.rules.customCohortMarker
             }
         }
     }
@@ -323,7 +364,9 @@ struct SubjectEditorSheet: View {
                 submissionDays: days,
                 gradingSystem: gradingSystem,
                 passThreshold: passThreshold,
-                freeformNotes: freeformNotes
+                freeformNotes: freeformNotes,
+                filterByAcademicGroup: filterByAcademicGroup,
+                customCohortMarker: customCohortMarker
             )
         }
         if res.ok { dismiss() }

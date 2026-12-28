@@ -38,7 +38,9 @@ import io.github.deedtm.omniterm.domain.model.CourseTemperature
 import io.github.deedtm.omniterm.domain.model.DataSource
 import io.github.deedtm.omniterm.domain.model.DiagnosticLogEntry
 import io.github.deedtm.omniterm.domain.model.GradeHistoryPoint
+import io.github.deedtm.omniterm.domain.engine.GroupOverviewAggregator
 import io.github.deedtm.omniterm.domain.model.GroupRosterSnapshot
+import io.github.deedtm.omniterm.domain.model.GroupSemesterOverview
 import io.github.deedtm.omniterm.domain.model.InboxAttachment
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
 import io.github.deedtm.omniterm.domain.model.InboxProposal
@@ -241,7 +243,7 @@ class IosAppBridge {
         subjectMemoryRepository = subjectMemoryRepository,
     )
     private val syncAllSourcesUseCase = SyncAllSourcesUseCase(sourceRepository, llmSettingsRepository)
-    private val observeCalendarScheduleUseCase = ObserveCalendarScheduleUseCase(subjectRepository)
+    private val observeCalendarScheduleUseCase = ObserveCalendarScheduleUseCase(subjectRepository, profileRepository)
     private val exportCalendarIcsUseCase = ExportCalendarIcsUseCase(subjectRepository)
     private val observeChangeFeedUseCase = ObserveChangeFeedUseCase(analyticsRepository)
     private val buildWidgetSnapshotUseCase = BuildWidgetSnapshotUseCase(
@@ -300,6 +302,26 @@ class IosAppBridge {
     fun observeUnreadChangesCount(): Flow<Int> = observeChangeFeedUseCase.observeUnreadCount()
     fun observeGradeHistory(subjectId: String): Flow<List<GradeHistoryPoint>> = analyticsRepository.observeGradeHistory(subjectId)
     fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>> = analyticsRepository.observeGroupRosters(subjectId)
+    fun observeGroupOverview(): Flow<GroupSemesterOverview> = kotlinx.coroutines.flow.combine(
+        subjectRepository.observeSubjects(includeArchived = false),
+        sourceRepository.observeAllSources(),
+        sourceRepository.observeAllGradeSummaries(),
+        analyticsRepository.observeAllGroupRosters(),
+        profileRepository.observeProfile(),
+    ) { subjects, sources, grades, rosters, profile ->
+        val subjectBySourceId = sources.associate { it.id to it.subjectId }
+        val summariesBySubject = grades.mapNotNull { g ->
+            val sid = subjectBySourceId[g.sourceId] ?: return@mapNotNull null
+            sid to g
+        }.groupBy({ it.first }, { it.second })
+        GroupOverviewAggregator.aggregateMapped(
+            subjects = subjects,
+            summariesBySubjectId = summariesBySubject,
+            rosters = rosters,
+            userGroupCode = profile.groupCode,
+        )
+    }
+    fun emptyGroupOverview(): GroupSemesterOverview = GroupSemesterOverview()
     fun observeCalendarSchedule(): Flow<List<WeekOverloadSummary>> = observeCalendarScheduleUseCase()
     fun observeDiagnosticLogs(): Flow<List<DiagnosticLogEntry>> = logger.observeLogs()
 
@@ -425,10 +447,17 @@ class IosAppBridge {
         gradingSystem: String,
         passThreshold: String,
         freeformNotes: String,
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ): IosActionResult = runAction("Предмет сохранён") {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Введите название предмета" }
         val existing = id?.let { subjectRepository.observeSubject(it).first() }
+        val resolvedMarker = customCohortMarker.trim()
+        val cohortChanged = existing != null && (
+            existing.rules.filterByAcademicGroup != filterByAcademicGroup ||
+                existing.rules.customCohortMarker.trim() != resolvedMarker
+            )
         val palette = listOf(0xFF4F46E5L, 0xFF0284C7L, 0xFF059669L, 0xFFD97706L, 0xFFDC2626L, 0xFF7C3AEDL)
         val baseRules = existing?.rules ?: AcademicRules()
         val subject = (existing ?: Subject(
@@ -445,9 +474,17 @@ class IosAppBridge {
                 gradingSystem = gradingSystem.trim(),
                 passThreshold = passThreshold.trim(),
                 freeformNotes = freeformNotes.trim(),
+                filterByAcademicGroup = filterByAcademicGroup,
+                customCohortMarker = resolvedMarker,
             ),
         )
         subjectRepository.upsertSubject(subject)
+        if (cohortChanged) {
+            val report = syncAllSourcesUseCase(subjectId = subject.id, allowLlmNormalization = false)
+            if (report.failed > 0) {
+                error("Предмет сохранён, но не удалось обновить таблицы (${report.failed}/${report.total})")
+            }
+        }
     }
 
     suspend fun deleteSubject(subjectId: String): IosActionResult = runAction("Предмет удалён") {
@@ -504,6 +541,65 @@ class IosAppBridge {
 
     suspend fun deleteChecklistItem(itemId: String): IosActionResult = runAction("Задача удалена") {
         subjectRepository.deleteChecklistItem(itemId)
+    }
+
+    suspend fun dismissSheetTask(subjectId: String, taskTitle: String): IosActionResult =
+        runAction("Пункт скрыт") {
+            val clean = taskTitle.trim()
+            if (clean.isEmpty()) return@runAction
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+            val existing = subj.rules.dismissedSheetTaskTitles
+            if (existing.none { it.equals(clean, ignoreCase = true) }) {
+                subjectRepository.upsertSubject(
+                    subj.copy(rules = subj.rules.copy(dismissedSheetTaskTitles = existing + clean)),
+                )
+            }
+        }
+
+    suspend fun clearGradeSummary(sourceId: String): IosActionResult = runAction("Данные таблицы очищены") {
+        sourceRepository.clearGradeSummary(sourceId)
+    }
+
+    suspend fun clearGradeAiNote(sourceId: String): IosActionResult = runAction("Комментарий ИИ убран") {
+        sourceRepository.clearGradeAiNote(sourceId)
+    }
+
+    suspend fun clearMaterialSummary(sourceId: String): IosActionResult = runAction("Сводка очищена") {
+        sourceRepository.clearMaterialSummary(sourceId)
+    }
+
+    suspend fun clearCourseGradingSummary(subjectId: String): IosActionResult = runAction("Описание очищено") {
+        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        subjectRepository.upsertSubject(
+            subj.copy(
+                rules = subj.rules.copy(
+                    gradingSystem = "",
+                    blueprint = subj.rules.blueprint?.copy(gradingSummary = ""),
+                ),
+            ),
+        )
+    }
+
+    suspend fun resetCourseBlueprint(subjectId: String): IosActionResult = runAction("ИИ-настройка курса сброшена") {
+        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        subjectRepository.upsertSubject(
+            subj.copy(
+                rules = subj.rules.copy(
+                    blueprint = null,
+                    gradingSystem = "",
+                    checkingFormat = "",
+                    passThreshold = "",
+                ),
+            ),
+        )
+    }
+
+    suspend fun deleteMemories(memoryIds: List<String>): IosActionResult = runAction("Удалено: ${memoryIds.size}") {
+        subjectMemoryRepository.deleteMany(memoryIds)
+    }
+
+    suspend fun deleteAllMemories(subjectId: String?): IosActionResult = runAction("Заметки очищены") {
+        subjectMemoryRepository.deleteAllForSubject(subjectId)
     }
 
     suspend fun addWebOrSheetSource(

@@ -33,6 +33,8 @@ object GroupRosterExtractor {
         userGroupCode: String,
         nowEpochMs: Long,
         cellColors: List<List<String?>> = emptyList(),
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ): GroupRosterSnapshot? {
         if (mapping.sheetKind == SheetKind.SYLLABUS_TABLE || rows.size < 2) return null
 
@@ -45,6 +47,8 @@ object GroupRosterExtractor {
             mapping = mapping,
             userFullName = userFullName,
             userGroupCode = userGroupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
         ).filter { (_, cells) ->
             val name = cells.getOrNull(mapping.nameColumnIndex)?.trim().orEmpty()
             name.isNotBlank() &&
@@ -55,13 +59,17 @@ object GroupRosterExtractor {
         if (groupRows.isEmpty()) return null
 
         val targetSheetIdx = findTargetRowIndex(groupRows, mapping.nameColumnIndex, userFullName)
-        val matchedGroup = targetSheetIdx
-            ?.let { targetIdx ->
-                val targetCells = groupRows.firstOrNull { it.first == targetIdx }?.second
-                mapping.groupColumnIndex?.let { gCol -> targetCells?.getOrNull(gCol)?.trim() }
-            }
-            ?.takeIf { it.isNotBlank() }
-            ?: userGroupCode
+        val matchedGroup = if (!filterByAcademicGroup) {
+            customCohortMarker.trim()
+        } else {
+            targetSheetIdx
+                ?.let { targetIdx ->
+                    val targetCells = groupRows.firstOrNull { it.first == targetIdx }?.second
+                    mapping.groupColumnIndex?.let { gCol -> targetCells?.getOrNull(gCol)?.trim() }
+                }
+                ?.takeIf { it.isNotBlank() }
+                ?: userGroupCode
+        }
 
         val isPinnedOrManual = mapping.generatedBy == "MANUAL" || mapping.generatedBy == "AI_CELL_PINNED"
         val totalCol = mapping.pinnedScoreCell?.takeIf { it.tabName.isNullOrBlank() }?.colIndex
@@ -136,13 +144,15 @@ object GroupRosterExtractor {
         )
 
         var currentRank = 0
+        var scoredCount = 0
         var prevScore: Double? = null
         var anonCounter = 0
-        val peers = sorted.mapIndexed { idx, (_, score, entry) ->
+        val peers = sorted.map { (_, score, entry) ->
             val rank = if (score != null) {
+                scoredCount += 1
                 val prev = prevScore
                 if (prev == null || kotlin.math.abs(score - prev) > 0.001) {
-                    currentRank = idx + 1
+                    currentRank = scoredCount
                 }
                 prevScore = score
                 currentRank
@@ -227,53 +237,24 @@ object GroupRosterExtractor {
         mapping: SheetSchemaMapping,
         userFullName: String,
         userGroupCode: String,
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ): List<Pair<Int, List<String>>> {
-        val groupCol = mapping.groupColumnIndex
-        if (groupCol != null && userGroupCode.isNotBlank()) {
-            val matching = dataRows.filter { (_, cells) ->
-                FuzzyNameMatcher.groupsMatch(cells.getOrNull(groupCol)?.trim().orEmpty(), userGroupCode)
-            }
-            if (matching.isNotEmpty()) return matching
+        val selectedIndices = CanonicalSheetApplier.selectCohortRowsByIndices(
+            rawRows = allRows,
+            dataStart = mapping.dataStartRow,
+            nameCol = mapping.nameColumnIndex,
+            groupCol = mapping.groupColumnIndex,
+            userFullName = userFullName,
+            userGroupCode = userGroupCode,
+            filterByAcademicGroup = filterByAcademicGroup,
+            customCohortMarker = customCohortMarker,
+        )
+        val byIdx = dataRows.toMap()
+        return selectedIndices.mapNotNull { idx ->
+            val row = byIdx[idx] ?: allRows.getOrNull(idx) ?: return@mapNotNull null
+            idx to row
         }
-
-        val sectionRegex = Regex("""^[A-ZА-Я]{1,3}\d{3,5}\b""", RegexOption.IGNORE_CASE)
-        val sectionHeaders = allRows.mapIndexedNotNull { idx, row ->
-            val grp = (0..2).firstNotNullOfOrNull { col ->
-                sectionRegex.find(row.getOrNull(col)?.trim().orEmpty())?.value
-            }
-            val looksLikeName = (0..2).any { col ->
-                val c = row.getOrNull(col)?.trim().orEmpty()
-                c.matches(Regex("""^[А-ЯЁA-Z][а-яёa-z-]+\s+[А-ЯЁA-Z][а-яёa-z-]+.*$""")) &&
-                    sectionRegex.find(c) == null
-            }
-            if (grp != null && !looksLikeName) idx to grp else null
-        }
-        if (sectionHeaders.size >= 2) {
-            val targetIdx = if (userGroupCode.isNotBlank()) {
-                sectionHeaders.indexOfFirst { (_, code) -> FuzzyNameMatcher.groupsMatch(code, userGroupCode) }
-            } else {
-                -1
-            }
-            val resolvedIdx = if (targetIdx >= 0) {
-                targetIdx
-            } else if (userFullName.isNotBlank()) {
-                val userRowIdx = allRows.indexOfFirst { r ->
-                    FuzzyNameMatcher.matchScore(userFullName, r.getOrNull(mapping.nameColumnIndex).orEmpty()) >= 0.82
-                }
-                sectionHeaders.indexOfLast { (rowIdx, _) -> rowIdx < userRowIdx }
-            } else {
-                0
-            }
-            if (resolvedIdx >= 0) {
-                val startRow = sectionHeaders[resolvedIdx].first + 1
-                val endRow = sectionHeaders.getOrNull(resolvedIdx + 1)?.first ?: allRows.size
-                val sectionIndices = sectionHeaders.map { it.first }.toSet()
-                return allRows.mapIndexed { i, r -> i to r }
-                    .subList(startRow.coerceAtMost(allRows.size), endRow.coerceAtMost(allRows.size))
-                    .filter { (i, r) -> i !in sectionIndices && r.getOrNull(mapping.nameColumnIndex)?.isNotBlank() == true }
-            }
-        }
-        return dataRows
     }
 
     private fun findTargetRowIndex(

@@ -27,6 +27,7 @@ object WeekOverloadCalculator {
         todayEpochDay: Long = DateTimeUtils.currentEpochDay(),
         weeksBefore: Int = 1,
         weeksAfter: Int = 6,
+        termEndEpochDay: Long? = null,
     ): List<WeekOverloadSummary> {
         val activeSubjects = subjects.filter {
             !it.archived && it.rules.lifecycleStatus != CourseLifecycleStatus.COMPLETED
@@ -45,6 +46,7 @@ object WeekOverloadCalculator {
             metrics = metrics,
             horizonStart = horizonStart,
             horizonEnd = horizonEnd,
+            termEndEpochDay = termEndEpochDay,
         )
         val eventsByDay = events.groupBy { it.epochDay }
 
@@ -86,10 +88,13 @@ object WeekOverloadCalculator {
             val warning = when {
                 peakDay != null && peakCount >= 3 -> {
                     val dowLabel = shortDayNames.getOrElse(peakDay.isoDayOfWeek - 1) { "" }
-                    "Нагруженная неделя: пик в $dowLabel ($peakCount сдачи) — начни заранее"
+                    val sdachiWord = pluralRu(peakCount, "сдача", "сдачи", "сдач")
+                    "Нагруженная неделя: пик в $dowLabel ($peakCount $sdachiWord) — начни заранее"
                 }
-                level == OverloadLevel.OVERLOAD ->
-                    "Плотная неделя: $actionableCount дедлайнов, лучше распределить заранее"
+                level == OverloadLevel.OVERLOAD -> {
+                    val deadlineWord = pluralRu(actionableCount, "дедлайн", "дедлайна", "дедлайнов")
+                    "Плотная неделя: $actionableCount $deadlineWord, лучше распределить заранее"
+                }
                 level == OverloadLevel.HEAVY && hasExam ->
                     "Экзаменационная неделя: лучше разгрузить остальные задачи"
                 else -> null
@@ -143,6 +148,7 @@ object WeekOverloadCalculator {
         horizonStart: Long,
         horizonEnd: Long,
         includeSubmissionWindows: Boolean = true,
+        termEndEpochDay: Long? = null,
     ): List<CalendarScheduleItem> {
         val out = mutableListOf<CalendarScheduleItem>()
 
@@ -226,8 +232,11 @@ object WeekOverloadCalculator {
 
         if (includeSubmissionWindows) {
             for (day in horizonStart..horizonEnd) {
+                if (termEndEpochDay != null && day > termEndEpochDay) continue
                 val dow = DateTimeUtils.isoDayOfWeek(day)
                 activeSubjects.forEach { subj ->
+                    val examDay = subj.examEpochDay
+                    if (examDay != null && day > examDay) return@forEach
                     if (dow in subj.submissionDaysOfWeek) {
                         out.add(
                             CalendarScheduleItem(
@@ -247,5 +256,16 @@ object WeekOverloadCalculator {
         }
 
         return out
+    }
+
+    private fun pluralRu(count: Int, one: String, few: String, many: String): String {
+        val mod100 = kotlin.math.abs(count) % 100
+        val mod10 = mod100 % 10
+        return when {
+            mod100 in 11..14 -> many
+            mod10 == 1 -> one
+            mod10 in 2..4 -> few
+            else -> many
+        }
     }
 }

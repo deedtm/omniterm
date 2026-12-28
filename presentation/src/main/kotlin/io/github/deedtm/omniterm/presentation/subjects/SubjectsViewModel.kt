@@ -3,16 +3,19 @@ package io.github.deedtm.omniterm.presentation.subjects
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.deedtm.omniterm.core.result.AppResult
+import io.github.deedtm.omniterm.domain.engine.GroupOverviewAggregator
 import io.github.deedtm.omniterm.domain.model.AiJobState
 import io.github.deedtm.omniterm.domain.model.AssessmentFormat
 import io.github.deedtm.omniterm.domain.model.CourseLifecycleStatus
 import io.github.deedtm.omniterm.domain.model.DataSource
+import io.github.deedtm.omniterm.domain.model.GroupSemesterOverview
 import io.github.deedtm.omniterm.domain.model.LlmProviderConfig
 import io.github.deedtm.omniterm.domain.model.MemoryStatus
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.domain.model.Subject
 import io.github.deedtm.omniterm.domain.model.SubjectMemoryEntry
 import io.github.deedtm.omniterm.domain.repository.AiJobTracker
+import io.github.deedtm.omniterm.domain.repository.AnalyticsRepository
 import io.github.deedtm.omniterm.domain.repository.LlmSettingsRepository
 import io.github.deedtm.omniterm.domain.repository.ProfileRepository
 import io.github.deedtm.omniterm.domain.repository.SourceRepository
@@ -40,6 +43,7 @@ data class SubjectsUiState(
     val subjects: List<Subject> = emptyList(),
     val sourcesBySubject: Map<String, List<DataSource>> = emptyMap(),
     val generalMemories: List<SubjectMemoryEntry> = emptyList(),
+    val groupOverview: GroupSemesterOverview = GroupSemesterOverview(),
     val userGroupCode: String = "",
     val llmConfig: LlmProviderConfig = LlmProviderConfig(),
     val anonymizeCloudPrompts: Boolean = true,
@@ -58,6 +62,7 @@ class SubjectsViewModel(
     sourceRepository: SourceRepository,
     private val profileRepository: ProfileRepository,
     private val subjectMemoryRepository: SubjectMemoryRepository,
+    analyticsRepository: AnalyticsRepository,
     private val importSubjectsFromSchedule: ImportSubjectsFromScheduleUseCase,
     private val syncAllSources: SyncAllSourcesUseCase,
     private val compileAllSubjectsWithAi: CompileAllSubjectsWithAiUseCase,
@@ -105,17 +110,36 @@ class SubjectsViewModel(
         Triple(subjects, sources, profile)
     }
 
+    private val groupOverviewFlow = combine(
+        dataFlow,
+        sourceRepository.observeAllGradeSummaries(),
+        analyticsRepository.observeAllGroupRosters(),
+    ) { (subjects, sources, profile), grades, rosters ->
+        val subjectBySourceId = sources.associate { it.id to it.subjectId }
+        val summariesBySubject = grades.mapNotNull { g ->
+            val sid = subjectBySourceId[g.sourceId] ?: return@mapNotNull null
+            sid to g
+        }.groupBy({ it.first }, { it.second })
+        GroupOverviewAggregator.aggregateMapped(
+            subjects = subjects,
+            summariesBySubjectId = summariesBySubject,
+            rosters = rosters,
+            userGroupCode = profile.groupCode,
+        )
+    }
+
     val uiState: StateFlow<SubjectsUiState> = combine(
         dataFlow,
+        groupOverviewFlow,
         subjectMemoryRepository.observeGeneral(),
-        llmSettingsRepository.observeConfig(),
-        aiJobTracker.state,
+        combine(llmSettingsRepository.observeConfig(), aiJobTracker.state) { cfg, ai -> cfg to ai },
         isBusy,
-    ) { (subjects, sources, profile), generalMemories, llmCfg, aiState, busy ->
+    ) { (subjects, sources, profile), overview, generalMemories, (llmCfg, aiState), busy ->
         SubjectsUiState(
             subjects = subjects,
             sourcesBySubject = sources.groupBy { it.subjectId },
             generalMemories = generalMemories.filter { it.status == MemoryStatus.ACTIVE },
+            groupOverview = overview,
             userGroupCode = profile.groupCode,
             llmConfig = llmCfg,
             anonymizeCloudPrompts = profile.anonymizeCloudPrompts,
@@ -135,6 +159,8 @@ class SubjectsViewModel(
         examEpochDay: Long?,
         submissionDays: List<Int> = emptyList(),
         iconKey: String? = null,
+        filterByAcademicGroup: Boolean = true,
+        customCohortMarker: String = "",
     ) {
         if (name.isBlank()) return
         val palette = listOf(0xFF4F46E5L, 0xFF0284C7L, 0xFF059669L, 0xFFD97706L, 0xFFDC2626L, 0xFF7C3AEDL)
@@ -149,7 +175,14 @@ class SubjectsViewModel(
                 colorHex = palette[uiState.value.subjects.size % palette.size],
             )
             subjectRepository.upsertSubject(
-                subj.copy(rules = subj.rules.copy(assessmentFormat = assessmentFormat, iconKey = iconKey)),
+                subj.copy(
+                    rules = subj.rules.copy(
+                        assessmentFormat = assessmentFormat,
+                        iconKey = iconKey,
+                        filterByAcademicGroup = filterByAcademicGroup,
+                        customCohortMarker = customCohortMarker.trim(),
+                    ),
+                ),
             )
         }
     }
@@ -189,6 +222,21 @@ class SubjectsViewModel(
         }
     }
 
+    fun deleteGeneralMemories(memoryIds: List<String>) {
+        if (memoryIds.isEmpty()) return
+        viewModelScope.launch {
+            subjectMemoryRepository.deleteMany(memoryIds)
+            _events.tryEmit("Удалено заметок: ${memoryIds.size}")
+        }
+    }
+
+    fun deleteAllGeneralMemories() {
+        viewModelScope.launch {
+            subjectMemoryRepository.deleteAllForSubject(null)
+            _events.tryEmit("Общие заметки очищены")
+        }
+    }
+
     fun updateSubject(
         subject: Subject,
         name: String,
@@ -197,10 +245,15 @@ class SubjectsViewModel(
         examEpochDay: Long?,
         submissionDays: List<Int>,
         iconKey: String? = subject.rules.iconKey,
+        filterByAcademicGroup: Boolean = subject.rules.filterByAcademicGroup,
+        customCohortMarker: String = subject.rules.customCohortMarker,
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
             val latest = subjectRepository.observeSubject(subject.id).first() ?: subject
+            val resolvedMarker = customCohortMarker.trim()
+            val cohortChanged = latest.rules.filterByAcademicGroup != filterByAcademicGroup ||
+                latest.rules.customCohortMarker.trim() != resolvedMarker
             val resolvedTarget = if (assessmentFormat == AssessmentFormat.PASS_FAIL) {
                 "Зачёт"
             } else {
@@ -215,11 +268,18 @@ class SubjectsViewModel(
                     rules = latest.rules.copy(
                         assessmentFormat = assessmentFormat,
                         iconKey = iconKey,
+                        filterByAcademicGroup = filterByAcademicGroup,
+                        customCohortMarker = resolvedMarker,
                         blueprint = latest.rules.blueprint?.copy(assessmentFormat = assessmentFormat),
                     ),
                 ),
             )
-            _events.tryEmit("Предмет обновлён")
+            if (cohortChanged) {
+                syncAllSources(subjectId = latest.id, allowLlmNormalization = false)
+                _events.tryEmit("Предмет и выборка в таблицах обновлены")
+            } else {
+                _events.tryEmit("Предмет обновлён")
+            }
         }
     }
 

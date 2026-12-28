@@ -1,7 +1,10 @@
 package io.github.deedtm.omniterm.data.parser.sheets
 
 import io.github.deedtm.omniterm.data.ai.JsonExtractor
+import io.github.deedtm.omniterm.domain.model.SheetKind
+import io.github.deedtm.omniterm.domain.model.SheetSchemaMapping
 import io.github.deedtm.omniterm.domain.model.StudentProfile
+import io.github.deedtm.omniterm.domain.model.TotalScoreMode
 import kotlinx.datetime.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -262,5 +265,154 @@ class WideSheetAndCellPinningTest {
             today = LocalDate(2026, 12, 26),
         )
         assertTrue("Expected 0 bogus events with auto header detection, got: $eventsAuto", eventsAuto.isEmpty())
+    }
+
+    @Test
+    fun `ai cell pinning handles syllabus table without scores`() {
+        val rows = listOf(
+            listOf("Неделя", "Тема", "Материал"),
+            listOf("1", "Введение", "Слайды 1"),
+            listOf("2", "Практика", "Семинар 1"),
+        )
+        val baseline = SheetSchemaMapping(
+            sheetKind = SheetKind.GRADE_TABLE,
+            totalScoreMode = TotalScoreMode.SINGLE_COLUMN,
+            totalScoreColumnIndex = 0,
+            maxTotalScore = 100.0,
+        )
+        val aiJson = """
+            {
+              "sheetKind": "SYLLABUS_TABLE",
+              "scoreCell": null,
+              "sumScoreCells": [],
+              "maxScoreCell": null,
+              "maxTotalScore": null,
+              "gradeCell": null,
+              "admissionCell": null,
+              "sheetNotes": "Это программа курса без баллов"
+            }
+        """.trimIndent()
+
+        val (pinned, err) = JsonExtractor.parseCellPinnedMappingWithError(
+            rawContent = aiJson,
+            baseline = baseline,
+            primaryRows = rows,
+            userFullName = "Демо Студент",
+        )
+        assertNull(err)
+        assertNotNull(pinned)
+        assertEquals(SheetKind.SYLLABUS_TABLE, pinned!!.sheetKind)
+        assertEquals(TotalScoreMode.NONE, pinned.totalScoreMode)
+        assertNull(pinned.totalScoreColumnIndex)
+        assertNull(pinned.maxTotalScore)
+        assertNull(pinned.pinnedScoreCell)
+
+        val summary = CanonicalSheetApplier.apply("s1", "Программа", rows, pinned, "Демо Студент", "G101", null, 1L)
+        assertNull(summary.studentScore)
+        val roster = GroupRosterExtractor.extract("s1", "subj1", "Программа", rows, pinned, "Демо Студент", "G101", 1L)
+        assertNull(roster)
+    }
+
+    @Test
+    fun `ai cell pinning allows pass-fail table without numeric score`() {
+        val rows = listOf(
+            listOf("ФИО", "Группа", "Зачёт"),
+            listOf("Альфа Пример", "G101", "Зачёт"),
+            listOf("Демо Студент", "G101", "Зачёт"),
+        )
+        val baseline = SheetSchemaMapping(
+            sheetKind = SheetKind.GRADE_TABLE,
+            dataStartRow = 1,
+            nameColumnIndex = 0,
+            groupColumnIndex = 1,
+            totalScoreMode = TotalScoreMode.SINGLE_COLUMN,
+            maxTotalScore = 100.0,
+        )
+        val aiJson = """
+            {
+              "sheetKind": "GRADE_TABLE",
+              "studentRowExcel": 3,
+              "scoreCell": null,
+              "sumScoreCells": [],
+              "maxScoreCell": null,
+              "maxTotalScore": null,
+              "gradeCell": null,
+              "admissionCell": {"tab": null, "a1": "C3", "label": "Зачёт", "isFixed": false},
+              "sheetNotes": "Только статус зачёта без баллов"
+            }
+        """.trimIndent()
+
+        val (pinned, err) = JsonExtractor.parseCellPinnedMappingWithError(
+            rawContent = aiJson,
+            baseline = baseline,
+            primaryRows = rows,
+            userFullName = "Демо Студент",
+        )
+        assertNull(err)
+        assertNotNull(pinned)
+        assertEquals(TotalScoreMode.NONE, pinned!!.totalScoreMode)
+        assertNull(pinned.maxTotalScore)
+        assertNull(pinned.pinnedScoreCell)
+        assertEquals("C3", pinned.pinnedAdmissionCell?.a1Ref)
+
+        val summary = CanonicalSheetApplier.apply("s1", "Зачёт", rows, pinned, "Демо Студент", "G101", null, 1L)
+        assertNull(summary.studentScore)
+        assertEquals("Зачёт", summary.admissionStatus)
+    }
+
+    @Test
+    fun `ai cell pinning rejects text-only column pinned as numeric score`() {
+        val rows = listOf(
+            listOf("ФИО", "Группа", "Статус"),
+            listOf("Альфа Пример", "G101", "Незачёт"),
+            listOf("Демо Студент", "G101", "Зачёт"),
+        )
+        val baseline = SheetSchemaMapping(
+            sheetKind = SheetKind.GRADE_TABLE,
+            dataStartRow = 1,
+            nameColumnIndex = 0,
+            groupColumnIndex = 1,
+            totalScoreMode = TotalScoreMode.SINGLE_COLUMN,
+            maxTotalScore = 100.0,
+        )
+        val aiJson = """
+            {
+              "sheetKind": "GRADE_TABLE",
+              "studentRowExcel": 3,
+              "scoreCell": {"tab": null, "a1": "C3", "label": "Статус", "isFixed": false},
+              "sheetNotes": "Таблица со статусами"
+            }
+        """.trimIndent()
+
+        val (rejected, rejectedErr) = JsonExtractor.parseCellPinnedMappingWithError(
+            rawContent = aiJson,
+            baseline = baseline,
+            primaryRows = rows,
+            userFullName = "Демо Студент",
+        )
+        assertNull(rejected)
+        assertNotNull(rejectedErr)
+
+        val aiJsonWithAdmission = """
+            {
+              "sheetKind": "GRADE_TABLE",
+              "studentRowExcel": 3,
+              "scoreCell": {"tab": null, "a1": "C3", "label": "Статус", "isFixed": false},
+              "admissionCell": {"tab": null, "a1": "C3", "label": "Статус", "isFixed": false},
+              "sheetNotes": "Таблица со статусами"
+            }
+        """.trimIndent()
+        val (pinned, err) = JsonExtractor.parseCellPinnedMappingWithError(
+            rawContent = aiJsonWithAdmission,
+            baseline = baseline,
+            primaryRows = rows,
+            userFullName = "Демо Студент",
+        )
+        assertNull(err)
+        assertNotNull(pinned)
+        assertNull(pinned!!.pinnedScoreCell)
+        assertEquals(TotalScoreMode.NONE, pinned.totalScoreMode)
+        assertNull(pinned.maxTotalScore)
+        assertEquals("C3", pinned.pinnedAdmissionCell?.a1Ref)
     }
 }

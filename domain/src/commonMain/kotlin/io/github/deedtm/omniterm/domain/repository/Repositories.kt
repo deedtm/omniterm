@@ -65,6 +65,9 @@ interface SourceRepository {
     fun observeAllGradeSummaries(): Flow<List<CanonicalGradeSummary>>
     fun observeMaterialIndices(subjectId: String): Flow<List<CanonicalMaterialIndex>>
     fun observeAllMaterialIndices(): Flow<List<CanonicalMaterialIndex>>
+    suspend fun clearGradeSummary(sourceId: String)
+    suspend fun clearGradeAiNote(sourceId: String)
+    suspend fun clearMaterialSummary(sourceId: String)
     suspend fun syncSource(
         sourceId: String,
         allowLlmNormalization: Boolean = false,

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -45,10 +46,13 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -261,6 +265,14 @@ fun SubjectDetailScreen(
                     onToggleMemoryPin = viewModel::toggleMemoryPinned,
                     onResolveMemory = viewModel::resolveMemory,
                     onDeleteMemory = viewModel::deleteMemory,
+                    onDeleteMemories = viewModel::deleteMemories,
+                    onDeleteAllMemories = viewModel::deleteAllMemories,
+                    onDismissSheetTask = viewModel::dismissSheetTask,
+                    onRestoreDismissedTasks = viewModel::restoreAllDismissedSheetTasks,
+                    onClearGradeSummary = viewModel::clearGradeSummary,
+                    onClearGradeAiNote = viewModel::clearGradeAiNote,
+                    onClearCourseGradingSummary = viewModel::clearCourseGradingSummary,
+                    onResetBlueprint = viewModel::resetCourseBlueprint,
                     onSaveRules = { imp, fmt, notes -> viewModel.saveRules(imp, fmt, notes, silent = true) },
                 )
 
@@ -282,6 +294,7 @@ fun SubjectDetailScreen(
                     onSelectTab = viewModel::selectTabAndSync,
                     onEditMapping = { mappingEditSource = it },
                     onNormalizeWithAi = { srcId -> viewModel.normalizeMaterial(srcId, null, null) },
+                    onClearMaterialSummary = viewModel::clearMaterialSummary,
                     onDeleteSource = { src -> deletingSource = src },
                     onOpenTelegramBindings = { showTelegramBindDialog = true },
                 )
@@ -293,8 +306,17 @@ fun SubjectDetailScreen(
         EditSubjectDialog(
             subject = state.subject,
             onDismiss = { showEditSubject = false },
-            onConfirm = { name, target, format, examDay, submissionDays, iconKey ->
-                viewModel.renameAndEditSubject(name, target, format, examDay, submissionDays, iconKey)
+            onConfirm = { name, target, format, examDay, submissionDays, iconKey, filterByGroup, customMarker ->
+                viewModel.renameAndEditSubject(
+                    name = name,
+                    targetGrade = target,
+                    assessmentFormat = format,
+                    examEpochDay = examDay,
+                    submissionDays = submissionDays,
+                    iconKey = iconKey,
+                    filterByAcademicGroup = filterByGroup,
+                    customCohortMarker = customMarker,
+                )
                 showEditSubject = false
             },
         )
@@ -506,6 +528,14 @@ private fun OverviewTab(
     onToggleMemoryPin: (SubjectMemoryEntry) -> Unit,
     onResolveMemory: (String) -> Unit,
     onDeleteMemory: (String) -> Unit,
+    onDeleteMemories: (List<String>) -> Unit,
+    onDeleteAllMemories: () -> Unit,
+    onDismissSheetTask: (String) -> Unit,
+    onRestoreDismissedTasks: () -> Unit,
+    onClearGradeSummary: (String) -> Unit,
+    onClearGradeAiNote: (String) -> Unit,
+    onClearCourseGradingSummary: () -> Unit,
+    onResetBlueprint: () -> Unit,
     onSaveRules: (CourseImportance, AssessmentFormat, String) -> Unit,
 ) {
     val todayEpochDay = remember { LocalDate.now().toEpochDay() }
@@ -513,6 +543,27 @@ private fun OverviewTab(
     val visibleWidgets = remember(blueprint) { blueprint.widgets.filter { it.visible } }
     var expandMemories by remember { mutableStateOf(false) }
     var expandRules by remember { mutableStateOf(false) }
+    var memorySelectionMode by remember { mutableStateOf(false) }
+    var selectedMemoryIds by remember { mutableStateOf(emptySet<String>()) }
+    var confirmClearAllMemories by remember { mutableStateOf(false) }
+    var confirmResetBlueprint by remember { mutableStateOf(false) }
+    var confirmClearGradeSourceId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(expandMemories) {
+        if (!expandMemories) {
+            memorySelectionMode = false
+            selectedMemoryIds = emptySet()
+        }
+    }
+    LaunchedEffect(state.memories.isEmpty()) {
+        if (state.memories.isEmpty()) {
+            memorySelectionMode = false
+            selectedMemoryIds = emptySet()
+        }
+    }
+
+    val termEnd = state.termEndEpochDay
+    val showSubmissionDays = state.subject?.isCompleted != true && (termEnd == null || todayEpochDay <= termEnd)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -527,7 +578,7 @@ private fun OverviewTab(
                 val metaLine = buildList {
                     add(formatBadge)
                     if (examTag != null) add("экз. $examTag")
-                    if (subDays.isNotEmpty()) {
+                    if (subDays.isNotEmpty() && showSubmissionDays) {
                         add("сдача: ${subDays.mapNotNull { DOW_SHORT[it] }.joinToString(", ")}")
                     }
                 }.joinToString(" · ")
@@ -634,6 +685,7 @@ private fun OverviewTab(
                                     blueprint = blueprint,
                                     materialsCount = state.materials.size,
                                     sourcesCount = state.sources.size,
+                                    onClearGradingSummary = onClearCourseGradingSummary,
                                 )
                             }
                         } else {
@@ -645,6 +697,14 @@ private fun OverviewTab(
                                     groupRoster = state.groupRostersBySourceId[grade.sourceId],
                                     showPeerComparison = widget.showPeerComparison && blueprint.urgencyPolicy.trackPeerComparison,
                                     onOpenGroupRoster = onOpenGroupRoster,
+                                    onClearAiNote = {
+                                        if (grade.aiSummaryNote.isNotBlank()) {
+                                            onClearGradeAiNote(grade.sourceId)
+                                        } else {
+                                            onClearCourseGradingSummary()
+                                        }
+                                    },
+                                    onClearGradeSummary = { confirmClearGradeSourceId = grade.sourceId },
                                 )
                             }
                         }
@@ -668,19 +728,24 @@ private fun OverviewTab(
                     }
 
                     CourseWidgetType.OPEN_TASKS -> {
+                        val dismissedTitles = state.subject?.rules?.dismissedSheetTaskTitles
+                            .orEmpty()
+                            .map { it.trim().lowercase() }
+                            .toSet()
                         val laggingTasks = state.grades.flatMap { g ->
                             g.taskComparisons.filter {
                                 it.isLaggingBehindGroup &&
                                     !it.isExpired &&
-                                    it.retakePolicy != TaskRetakePolicy.CONTINUOUS_POOL
+                                    it.retakePolicy != TaskRetakePolicy.CONTINUOUS_POOL &&
+                                    it.taskTitle.trim().lowercase() !in dismissedTitles
                             }.map { g.sourceTitle to it }
                         }
                         if (laggingTasks.isNotEmpty()) {
                             item(key = "w_open_tasks") {
                                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                     Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
                                             text = "К сдаче (${laggingTasks.size})",
@@ -697,11 +762,35 @@ private fun OverviewTab(
                                             } else {
                                                 "сдали $pct% · у нас «$mine»$delayStr"
                                             }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = "• ${task.taskTitle} ($hint)",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                IconButton(
+                                                    onClick = { onDismissSheetTask(task.taskTitle) },
+                                                    modifier = Modifier.size(48.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.VisibilityOff,
+                                                        contentDescription = "Скрыть ${task.taskTitle}",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (laggingTasks.size > 8) {
                                             Text(
-                                                text = "• ${task.taskTitle} ($hint)",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
+                                                text = "+ ещё ${laggingTasks.size - 8}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                     }
@@ -813,30 +902,129 @@ private fun OverviewTab(
                             )
                         }
                         AnimatedVisibility(visible = expandMemories) {
+                            val activeIds = state.memories.map { it.id }.toSet()
+                            val liveSelected = selectedMemoryIds.intersect(activeIds)
+                            val expiredIds = state.memories
+                                .filter { it.decayTier(today) == io.github.deedtm.omniterm.domain.model.MemoryDecayTier.EXPIRED }
+                                .map { it.id }
                             Column(
                                 modifier = Modifier.padding(start = 12.dp, end = 6.dp, bottom = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (!memorySelectionMode) {
+                                        TextButton(onClick = { memorySelectionMode = true }) {
+                                            Text("Выбрать", maxLines = 1, softWrap = false)
+                                        }
+                                        if (expiredIds.isNotEmpty()) {
+                                            TextButton(onClick = { onDeleteMemories(expiredIds) }) {
+                                                Text("Убрать устаревшие (${expiredIds.size})", maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                        TextButton(onClick = { confirmClearAllMemories = true }) {
+                                            Text("Очистить все", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                                        }
+                                    } else {
+                                        val allSelected = liveSelected.size == activeIds.size && activeIds.isNotEmpty()
+                                        TextButton(
+                                            onClick = {
+                                                selectedMemoryIds = if (allSelected) emptySet() else activeIds
+                                            },
+                                        ) {
+                                            Text(if (allSelected) "Снять все" else "Выбрать все", maxLines = 1, softWrap = false)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                onDeleteMemories(liveSelected.toList())
+                                                selectedMemoryIds = emptySet()
+                                                memorySelectionMode = false
+                                            },
+                                            enabled = liveSelected.isNotEmpty(),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError,
+                                            ),
+                                        ) {
+                                            Text("Удалить (${liveSelected.size})", maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                memorySelectionMode = false
+                                                selectedMemoryIds = emptySet()
+                                            },
+                                        ) {
+                                            Text("Готово", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
                                 state.memories.forEach { entry ->
                                     val tier = entry.decayTier(today)
+                                    val isChecked = entry.id in liveSelected
                                     Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        color = if (memorySelectionMode && isChecked) {
+                                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
                                         shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (memorySelectionMode) {
+                                                    Modifier.clickable {
+                                                        selectedMemoryIds = if (isChecked) {
+                                                            selectedMemoryIds - entry.id
+                                                        } else {
+                                                            selectedMemoryIds + entry.id
+                                                        }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                                                .padding(start = if (memorySelectionMode) 4.dp else 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = "${entry.category.labelRu} · ${tier.labelRu}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    maxLines = 1,
+                                            if (memorySelectionMode) {
+                                                Checkbox(
+                                                    checked = isChecked,
+                                                    onCheckedChange = { checked ->
+                                                        selectedMemoryIds = if (checked) {
+                                                            selectedMemoryIds + entry.id
+                                                        } else {
+                                                            selectedMemoryIds - entry.id
+                                                        }
+                                                    },
                                                 )
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    if (entry.pinned) {
+                                                        Icon(
+                                                            Icons.Rounded.PushPin,
+                                                            contentDescription = "Закреплено",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(13.dp),
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "${entry.category.labelRu} · ${tier.labelRu}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                    )
+                                                }
                                                 Text(
                                                     text = entry.title,
                                                     style = MaterialTheme.typography.bodyMedium,
@@ -854,51 +1042,53 @@ private fun OverviewTab(
                                                     )
                                                 }
                                             }
-                                            var memMenuOpen by remember(entry.id) { mutableStateOf(false) }
-                                            Box {
-                                                IconButton(
-                                                    onClick = { memMenuOpen = true },
-                                                    modifier = Modifier.size(48.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Outlined.MoreVert,
-                                                        contentDescription = "Действия с заметкой",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                                DropdownMenu(
-                                                    expanded = memMenuOpen,
-                                                    onDismissRequest = { memMenuOpen = false },
-                                                ) {
-                                                    DropdownMenuItem(
-                                                        text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
-                                                        leadingIcon = {
-                                                            Icon(
-                                                                if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                                                contentDescription = null,
-                                                            )
-                                                        },
-                                                        onClick = {
-                                                            memMenuOpen = false
-                                                            onToggleMemoryPin(entry)
-                                                        },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Закрыть") },
-                                                        leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
-                                                        onClick = {
-                                                            memMenuOpen = false
-                                                            onResolveMemory(entry.id)
-                                                        },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                                        onClick = {
-                                                            memMenuOpen = false
-                                                            onDeleteMemory(entry.id)
-                                                        },
-                                                    )
+                                            if (!memorySelectionMode) {
+                                                var memMenuOpen by remember(entry.id) { mutableStateOf(false) }
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { memMenuOpen = true },
+                                                        modifier = Modifier.size(48.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.MoreVert,
+                                                            contentDescription = "Действия с заметкой",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = memMenuOpen,
+                                                        onDismissRequest = { memMenuOpen = false },
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                                    contentDescription = null,
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                memMenuOpen = false
+                                                                onToggleMemoryPin(entry)
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("Закрыть") },
+                                                            leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
+                                                            onClick = {
+                                                                memMenuOpen = false
+                                                                onResolveMemory(entry.id)
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                            onClick = {
+                                                                memMenuOpen = false
+                                                                onDeleteMemory(entry.id)
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -938,15 +1128,82 @@ private fun OverviewTab(
                         )
                     }
                     AnimatedVisibility(visible = expandRules) {
+                        val dismissedCount = state.subject?.rules?.dismissedSheetTaskTitles?.size ?: 0
                         RulesTab(
                             subject = state.subject,
                             onSave = onSaveRules,
+                            dismissedSheetTasksCount = dismissedCount,
+                            onRestoreDismissedTasks = onRestoreDismissedTasks,
+                            onResetBlueprint = if (state.subject?.rules?.blueprint != null) {
+                                { confirmResetBlueprint = true }
+                            } else {
+                                null
+                            },
                             embedded = true,
                         )
                     }
                 }
             }
         }
+    }
+
+    if (confirmClearAllMemories) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAllMemories = false },
+            title = { Text("Очистить все заметки?") },
+            text = { Text("Все заметки и контекст этого курса (${state.memories.size}) будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearAllMemories = false
+                        memorySelectionMode = false
+                        selectedMemoryIds = emptySet()
+                        onDeleteAllMemories()
+                    },
+                ) { Text("Удалить все", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAllMemories = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (confirmResetBlueprint) {
+        AlertDialog(
+            onDismissRequest = { confirmResetBlueprint = false },
+            title = { Text("Сбросить ИИ-настройку курса?") },
+            text = { Text("Описание оценивания, правила проверки и порог зачёта для этого курса будут очищены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResetBlueprint = false
+                        onResetBlueprint()
+                    },
+                ) { Text("Сбросить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetBlueprint = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    confirmClearGradeSourceId?.let { srcId ->
+        AlertDialog(
+            onDismissRequest = { confirmClearGradeSourceId = null },
+            title = { Text("Очистить данные таблицы?") },
+            text = { Text("Баллы и рейтинг группы, сохранённые из этой таблицы, будут удалены до следующей синхронизации.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearGradeSourceId = null
+                        onClearGradeSummary(srcId)
+                    },
+                ) { Text("Очистить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearGradeSourceId = null }) { Text("Отмена") }
+            },
+        )
     }
 }
 
@@ -956,6 +1213,7 @@ private fun ExamOnlyStatusCard(
     blueprint: io.github.deedtm.omniterm.domain.model.CourseBlueprint,
     materialsCount: Int,
     sourcesCount: Int,
+    onClearGradingSummary: () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -984,13 +1242,27 @@ private fun ExamOnlyStatusCard(
                 )
             }
             if (blueprint.gradingSummary.isNotBlank()) {
-                Text(
-                    text = blueprint.gradingSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = blueprint.gradingSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClearGradingSummary, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "Убрать описание",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1004,8 +1276,12 @@ private fun StatusGradeCard(
     groupRoster: GroupRosterSnapshot?,
     showPeerComparison: Boolean,
     onOpenGroupRoster: (GroupRosterSnapshot) -> Unit,
+    onClearAiNote: () -> Unit,
+    onClearGradeSummary: () -> Unit,
 ) {
     val isColorMode = blueprint.scoringMode == CourseScoringMode.COLOR || grade.usesColorBasedGrading
+    var cardMenuOpen by remember(grade.sourceId) { mutableStateOf(false) }
+    val hasNoteToClear = grade.aiSummaryNote.isNotBlank() || blueprint.gradingSummary.isNotBlank()
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(24.dp),
@@ -1035,6 +1311,48 @@ private fun StatusGradeCard(
                             Text("Группа $rankStr", maxLines = 1, softWrap = false)
                         },
                     )
+                }
+                Box {
+                    IconButton(
+                        onClick = { cardMenuOpen = true },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "Действия с данными таблицы",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = cardMenuOpen,
+                        onDismissRequest = { cardMenuOpen = false },
+                    ) {
+                        if (hasNoteToClear) {
+                            DropdownMenuItem(
+                                text = { Text("Убрать комментарий ИИ") },
+                                leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null) },
+                                onClick = {
+                                    cardMenuOpen = false
+                                    onClearAiNote()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Очистить баллы и данные таблицы", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                cardMenuOpen = false
+                                onClearGradeSummary()
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1227,6 +1545,7 @@ private fun SourcesTab(
     onSelectTab: (DataSource, String) -> Unit,
     onEditMapping: (DataSource) -> Unit,
     onNormalizeWithAi: (String) -> Unit,
+    onClearMaterialSummary: (String) -> Unit,
     onDeleteSource: (DataSource) -> Unit,
     onOpenTelegramBindings: () -> Unit,
 ) {
@@ -1399,13 +1718,20 @@ private fun SourcesTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            TextButton(
-                                onClick = { onNormalizeWithAi(source.id) },
-                                enabled = !state.isBusy && !state.isAiBusy,
-                            ) {
-                                Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("AI-сводка", maxLines = 1, softWrap = false)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { onNormalizeWithAi(source.id) },
+                                    enabled = !state.isBusy && !state.isAiBusy,
+                                ) {
+                                    Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("AI-сводка", maxLines = 1, softWrap = false)
+                                }
+                                if (mat.compactSummary.isNotBlank()) {
+                                    TextButton(onClick = { onClearMaterialSummary(source.id) }) {
+                                        Text("Очистить сводку", maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1420,6 +1746,9 @@ private fun SourcesTab(
 private fun RulesTab(
     subject: Subject?,
     onSave: (CourseImportance, AssessmentFormat, String) -> Unit,
+    dismissedSheetTasksCount: Int = 0,
+    onRestoreDismissedTasks: (() -> Unit)? = null,
+    onResetBlueprint: (() -> Unit)? = null,
     embedded: Boolean = false,
 ) {
     if (subject == null) return
@@ -1489,6 +1818,25 @@ private fun RulesTab(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (dismissedSheetTasksCount > 0 && onRestoreDismissedTasks != null) {
+            TextButton(onClick = onRestoreDismissedTasks) {
+                Text(
+                    text = "Показать скрытые пункты ($dismissedSheetTasksCount)",
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        if (onResetBlueprint != null) {
+            TextButton(onClick = onResetBlueprint) {
+                Text(
+                    text = "Сбросить ИИ-настройку курса",
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
     }
 }
 

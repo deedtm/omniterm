@@ -42,31 +42,35 @@ object SheetCellPinningPromptBuilder {
     ): Pair<String, String> {
         val system = """
 Ты — эксперт по разбору учебных таблиц в OmniTerm.
-Твоя задача: посмотреть на таблицу с ТОЧНЫМИ координатами ячеек (формат A1, например DR7, DS7, DR2) и вернуть, КАКИЕ ИМЕННО ЯЧЕЙКИ за что отвечают. Приложение сохранит эти координаты и при каждом следующем обновлении будет читать данные СТРОГО из них.
+Твоя задача: сначала определить, есть ли в таблице личные баллы/оценки/статусы студентов, и если да — вернуть ТОЧНЫЕ координаты ячеек (формат A1, например DR7, DS7, DR2). Приложение сохранит эти координаты и при каждом следующем обновлении будет читать данные СТРОГО из них.
 
 Верни СТРОГО один валидный JSON без markdown и пояснений:
 {
-  "sheetKind": "GRADE_TABLE",
+  "sheetKind": "GRADE_TABLE|SYLLABUS_TABLE",
   "studentRowExcel": 7,
-  "scoreCell": {"tab": null, "a1": "DR7", "label": "Баллы", "isFixed": false},
+  "scoreCell": null,
   "sumScoreCells": [],
-  "maxScoreCell": {"tab": null, "a1": "DR2", "label": "Макс", "isFixed": true},
-  "maxTotalScore": 100.0,
-  "gradeCell": {"tab": null, "a1": "DS7", "label": "Семестр", "isFixed": false},
+  "maxScoreCell": null,
+  "maxTotalScore": null,
+  "gradeCell": null,
   "admissionCell": null,
   "extraCells": [],
   "useColorBasedEvaluation": false,
-  "sheetNotes": "1 короткое пояснение какие ячейки закреплены"
+  "sheetNotes": "1 короткое пояснение, что находится в таблице и какие ячейки закреплены"
 }
 
 Правила (строго):
-1. Копируй координаты "a1" ТОЧНО из списка ниже (например "DR7", "DS7"). НИКОГДА не выдумывай координаты!
-2. Выбирай ИТОГОВЫЕ ячейки курса (обычно самые правые уникальные столбцы вроде «Баллы», «Итого», «Total», «Семестр»). НИКОГДА не выбирай ячейку промежуточного ДЗ или контрольной (например «ДЗ №3 > Оценка»).
-3. Никогда не выбирай ячейку с ошибкой формулы (#REF!, #VALUE!, #N/A) или 5-7-значный ИСУ ID.
-4. Если итоговой ячейки нет или она сломана — поставь "scoreCell": null и перечисли суммируемые ячейки в "sumScoreCells".
-5. Если ячейка находится в строке студента в таблице — "isFixed": false (при сдвиге строк приложение отследит твою строку). Если это фиксированная ячейка максимума или сводки — "isFixed": true.
-6. Если итоговый балл стоит на дополнительном листе — укажи точное имя листа в "tab" (иначе null).
-7. Внутри строк используй «ёлочки» вместо двойных кавычек.
+1. Сначала определи тип таблицы:
+   - Если это программа курса, расписание, список тем, дедлайнов, вопросов к экзамену или справочный лист БЕЗ личных результатов студентов — верни "sheetKind": "SYLLABUS_TABLE", а "scoreCell", "maxScoreCell", "maxTotalScore", "gradeCell", "admissionCell" поставь null и "sumScoreCells": [].
+   - Если это ведомость или трекер со студентами — верни "sheetKind": "GRADE_TABLE".
+2. Даже в "GRADE_TABLE" числовые баллы НЕ обязательны! Если в таблице есть только оценки буквами/словами, статусы зачёта/допуска, посещаемость, галочки или цветовая разметка — ставь "scoreCell": null, "sumScoreCells": [], "maxScoreCell": null, "maxTotalScore": null. НИКОГДА не выдумывай и не притягивай колонку баллов.
+3. Поле "sumScoreCells" используй ТОЛЬКО когда в таблице действительно ведутся числовые баллы в нескольких колонках, а итоговая колонка отсутствует или сломана. НИКОГДА не суммируй не-балловые колонки.
+4. Копируй координаты "a1" ТОЧНО из списка ниже (например "DR7", "DS7"). НИКОГДА не выдумывай координаты!
+5. Если в таблице есть итоговый балл — выбирай ИТОГОВЫЕ ячейки курса (обычно самые правые уникальные столбцы вроде «Баллы», «Итого», «Total», «Семестр»). НИКОГДА не выбирай ячейку промежуточного ДЗ или контрольной (например «ДЗ №3 > Оценка»).
+6. Никогда не выбирай ячейку с ошибкой формулы (#REF!, #VALUE!, #N/A) или 5-8-значный ИСУ ID.
+7. Если ячейка находится в строке студента в таблице — "isFixed": false (при сдвиге строк приложение отследит твою строку). Если это фиксированная ячейка максимума или сводки — "isFixed": true.
+8. Если нужная ячейка стоит на дополнительном листе — укажи точное имя листа в "tab" (иначе null).
+9. Внутри строк используй «ёлочки» вместо двойных кавычек.
         """.trimIndent()
 
         val maxColsPerTab = if (compactMode) 24 else 48
@@ -152,7 +156,11 @@ object SheetCellPinningPromptBuilder {
             appendLine("Строка студента не найдена по ФИО (покажите ключевые колонки/ячейки).")
         }
 
-        val excluded = setOfNotNull(heuristic.nameColumnIndex, heuristic.groupColumnIndex)
+        val extraPiiCols = (0 until maxColsInSheet).filter { col ->
+            val hdrLow = stackedHeaders.getOrNull(col).orEmpty().lowercase()
+            CanonicalSheetApplier.isIdentityOrContactHeader(hdrLow)
+        }
+        val excluded = setOfNotNull(heuristic.nameColumnIndex, heuristic.groupColumnIndex) + extraPiiCols
         val selectedCols = pickCoordinateColumns(
             maxColsInSheet = maxColsInSheet,
             rows = rows,
@@ -216,9 +224,12 @@ object SheetCellPinningPromptBuilder {
             } else {
                 val samplePeers = peerRows.take(2).mapIndexedNotNull { i, r ->
                     val cell = cleanCell(r.getOrNull(col).orEmpty())
-                    if (cell.isBlank()) null
-                    else if (studentIdRegex.matches(cell)) "Студ#${i + 1}:[ID]"
-                    else "Студ#${i + 1}:«${cell.take(18)}»"
+                    when {
+                        cell.isBlank() -> null
+                        studentIdRegex.matches(cell) -> "Студ#${i + 1}:[ID]"
+                        CanonicalSheetApplier.looksLikePersonalNameOrHandle(cell) -> "Студ#${i + 1}:[скрыто]"
+                        else -> "Студ#${i + 1}:«${cell.take(18)}»"
+                    }
                 }
                 if (samplePeers.isNotEmpty()) parts += samplePeers.joinToString(",")
             }

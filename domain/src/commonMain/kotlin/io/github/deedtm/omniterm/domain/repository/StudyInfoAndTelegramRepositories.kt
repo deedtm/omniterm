@@ -31,6 +31,8 @@ interface SubjectMemoryRepository {
     suspend fun updateStatus(memoryId: String, status: MemoryStatus, supersededById: String? = null)
     suspend fun togglePinned(memoryId: String, pinned: Boolean)
     suspend fun delete(memoryId: String)
+    suspend fun deleteMany(memoryIds: List<String>)
+    suspend fun deleteAllForSubject(subjectId: String?)
 }
 
 interface AnalyticsRepository {
@@ -41,6 +43,7 @@ interface AnalyticsRepository {
     fun observeGradeHistory(subjectId: String): Flow<List<GradeHistoryPoint>>
     fun observeAllGradeHistory(): Flow<List<GradeHistoryPoint>>
     fun observeGroupRosters(subjectId: String): Flow<List<GroupRosterSnapshot>>
+    fun observeAllGroupRosters(): Flow<List<GroupRosterSnapshot>>
 }
 
 interface TelegramRepository {
