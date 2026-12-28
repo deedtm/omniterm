@@ -481,8 +481,8 @@ class IosAppBridge {
         subjectRepository.upsertSubject(subject)
         if (cohortChanged) {
             val report = syncAllSourcesUseCase(subjectId = subject.id, allowLlmNormalization = false)
-            if (report.failed > 0) {
-                error("Предмет сохранён, но не удалось обновить таблицы (${report.failed}/${report.total})")
+            if (report.failedMessages.isNotEmpty()) {
+                error("Предмет сохранён, но не удалось обновить таблицы (${report.failedMessages.size}/${report.total})")
             }
         }
     }
