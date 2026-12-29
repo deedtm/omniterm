@@ -1,19 +1,19 @@
 package io.github.deedtm.omniterm.presentation.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Event
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,11 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -43,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.deedtm.omniterm.core.text.ExamDateParser
 import io.github.deedtm.omniterm.core.text.ExamSubjectCandidate
+import io.github.deedtm.omniterm.designsystem.components.ExpressiveSegmentedTabs
 import io.github.deedtm.omniterm.domain.model.Subject
 import java.time.Instant
 import java.time.LocalDate
@@ -117,9 +114,9 @@ fun OmniDatePickerDialog(
             state = pickerState,
             title = title?.let { label ->
                 {
-                    androidx.compose.material3.Text(
+                    Text(
                         text = label,
-                        modifier = androidx.compose.ui.Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
                     )
                 }
             },
@@ -153,180 +150,158 @@ fun BatchExamDatesDialog(
         if (rawText.isBlank()) emptyList() else ExamDateParser.parseBatchLines(rawText, candidates)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Даты экзаменов") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(min = 280.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PrimaryTabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("Список", maxLines = 1, softWrap = false) },
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text("Текстом", maxLines = 1, softWrap = false) },
-                    )
+    OmniEditorSheet(
+        title = "Даты экзаменов",
+        confirmLabel = "Применить",
+        confirmEnabled = selectedTab == 0 || parsedLines.any { it.subjectId != null && it.date != null },
+        scrollable = false,
+        onDismiss = onDismiss,
+        onConfirm = {
+            val result = if (selectedTab == 0) {
+                draftDates.toMap()
+            } else {
+                buildMap {
+                    parsedLines.forEach { entry ->
+                        val sid = entry.subjectId
+                        val epochDay = entry.epochDay
+                        if (sid != null && epochDay != null) {
+                            put(sid, epochDay)
+                        }
+                    }
                 }
+            }
+            onApply(result)
+        },
+    ) {
+        ExpressiveSegmentedTabs(
+            tabs = listOf("Список", "Текстом"),
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it },
+        )
 
-                if (selectedTab == 0) {
-                    if (subjects.isEmpty()) {
-                        Text(
-                            text = "Сначала добавьте хотя бы один предмет.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(subjects, key = { it.id }) { subject ->
-                                val examDay = draftDates[subject.id]
-                                Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (selectedTab == 0) {
+            if (subjects.isEmpty()) {
+                Text(
+                    text = "Сначала добавь курс.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                SettingsGroupCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                    ) {
+                        items(subjects, key = { it.id }) { subject ->
+                            val idx = subjects.indexOf(subject)
+                            if (idx > 0) SettingsDivider()
+                            val examDay = draftDates[subject.id]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { pickingForSubjectId = subject.id }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Event,
+                                    contentDescription = null,
+                                    tint = if (examDay != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = subject.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = examDay?.let(::formatEpochDayWithCountdown) ?: "Задать",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (examDay != null) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (examDay != null) {
+                                    IconButton(
+                                        onClick = { draftDates[subject.id] = null },
+                                        modifier = Modifier.size(36.dp),
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = subject.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = examDay?.let(::formatEpochDayWithCountdown) ?: "Не задана",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (examDay != null) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = { pickingForSubjectId = subject.id },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Event,
-                                                contentDescription = null,
-                                                modifier = Modifier.padding(end = 4.dp),
-                                            )
-                                            Text("Дата", maxLines = 1, softWrap = false)
-                                        }
-                                        if (examDay != null) {
-                                            IconButton(onClick = { draftDates[subject.id] = null }) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Close,
-                                                    contentDescription = "Сбросить",
-                                                )
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Сбросить",
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                } else {
-                    Text(
-                        text = "По одной строке: «Предмет — ДД.ММ» или «Предмет 18 января».",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = rawText,
-                        onValueChange = { rawText = it },
-                        label = { Text("Список экзаменов") },
-                        placeholder = {
-                            Text("Алгебра — 15.01\nДискретная математика 20 января\nПрограммирование: 25.01.2027")
-                        },
-                        minLines = 4,
-                        maxLines = 7,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (parsedLines.isNotEmpty()) {
-                        HorizontalDivider()
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 150.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            items(parsedLines) { entry ->
-                                val ok = entry.subjectId != null && entry.date != null
-                                val lineText = if (ok) {
-                                    "${entry.subjectName} → ${formatEpochDayRu(entry.epochDay!!)}"
-                                } else if (entry.date == null) {
-                                    "Не распознана дата: ${entry.rawLine}"
-                                } else {
-                                    "Не найден предмет: ${entry.rawLine}"
-                                }
-                                Text(
-                                    text = lineText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (ok) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    },
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                }
+            }
+        } else {
+            Text(
+                text = "Формат: «Курс — ДД.ММ»",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = rawText,
+                onValueChange = { rawText = it },
+                label = { Text("Список экзаменов") },
+                placeholder = { Text("Алгебра — 15.01\nИстория 20 января") },
+                minLines = 4,
+                maxLines = 7,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (parsedLines.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 160.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(parsedLines) { entry ->
+                        val ok = entry.subjectId != null && entry.date != null
+                        val lineText = if (ok) {
+                            "${entry.subjectName} → ${formatEpochDayRu(entry.epochDay!!)}"
+                        } else if (entry.date == null) {
+                            "Нет даты: ${entry.rawLine}"
+                        } else {
+                            "Нет курса: ${entry.rawLine}"
                         }
+                        Text(
+                            text = lineText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val result = if (selectedTab == 0) {
-                        draftDates.toMap()
-                    } else {
-                        buildMap {
-                            parsedLines.forEach { entry ->
-                                val sid = entry.subjectId
-                                val epochDay = entry.epochDay
-                                if (sid != null && epochDay != null) {
-                                    put(sid, epochDay)
-                                }
-                            }
-                        }
-                    }
-                    onApply(result)
-                },
-                enabled = selectedTab == 0 || parsedLines.any { it.subjectId != null && it.date != null },
-            ) {
-                Text("Применить", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена", maxLines = 1, softWrap = false)
-            }
-        },
-    )
+        }
+    }
 
     val pickId = pickingForSubjectId
     if (pickId != null) {

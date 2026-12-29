@@ -8,6 +8,8 @@ struct WeekCalendarView: View {
     @State private var selectedWeekIndex: Int = 1
     @State private var exportedIcsURL: URL? = nil
     @State private var calendarEventItem: CalendarScheduleItem? = nil
+    @State private var navSubject: Subject? = nil
+    @State private var showNavSubject: Bool = false
 
     private var selectedWeek: WeekOverloadSummary? {
         guard !store.calendarWeeks.isEmpty else { return nil }
@@ -21,9 +23,9 @@ struct WeekCalendarView: View {
                 LazyVStack(spacing: 16) {
                     if store.calendarWeeks.isEmpty {
                         ContentUnavailableView {
-                            Label("Календарь пуст", systemImage: "calendar")
+                            Label("Сроков пока нет", systemImage: "calendar")
                         } description: {
-                            Text("Добавьте дедлайны, даты экзаменов или пары — здесь появится карта нагрузки по неделям.")
+                            Text("Добавь дедлайны или экзамены в курсах")
                         }
                         .padding(.top, 40)
                     } else {
@@ -35,12 +37,19 @@ struct WeekCalendarView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Неделя")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        store.showInboxSheet = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("Вброс")
+
                     if let url = exportedIcsURL {
                         ShareLink(item: url) {
                             Image(systemName: "square.and.arrow.up")
@@ -61,6 +70,11 @@ struct WeekCalendarView: View {
             )) { wrapper in
                 EventKitEditorSheet(item: wrapper.item)
             }
+            .navigationDestination(isPresented: $showNavSubject) {
+                if let subj = navSubject {
+                    SubjectDetailView(subject: subj)
+                }
+            }
             .task(id: store.calendarWeeks.count) {
                 exportedIcsURL = nil
                 if store.calendarWeeks.count > 1 && selectedWeekIndex >= store.calendarWeeks.count {
@@ -80,15 +94,15 @@ struct WeekCalendarView: View {
                         selectedWeekIndex = idx
                     } label: {
                         VStack(spacing: 4) {
-                            Text(idx == 1 ? "Эта нед." : weekLabel(week))
+                            Text(idx == 1 ? "Эта" : weekLabel(week))
                                 .font(.caption2.weight(isSelected ? .bold : .medium))
                                 .lineLimit(1)
-                            Text("\(week.actionableCount)")
+                            Text(week.actionableCount == 0 ? "·" : "\(week.actionableCount)")
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(loadColor)
                             Capsule()
                                 .fill(loadColor)
-                                .frame(width: 28, height: 4)
+                                .frame(width: 28, height: 3)
                         }
                         .frame(width: 72)
                         .padding(.vertical, 10)
@@ -109,34 +123,31 @@ struct WeekCalendarView: View {
 
     private func weekAgenda(_ week: WeekOverloadSummary) -> some View {
         let nonEmptyDays = week.days.filter { !$0.items.isEmpty }
-        let totalCount = nonEmptyDays.reduce(0) { $0 + $1.items.count }
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(weekLabel(week))
-                        .font(.headline)
-                    Text(week.level.labelRu)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colorForLoad(week.level))
-                }
-                Spacer()
-                Text("Событий: \(totalCount)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if let warn = week.warningNote, !warn.isEmpty {
+                Text(warn)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colorForLoad(week.level))
+                    .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 4)
 
             if nonEmptyDays.isEmpty {
-                Text("На этой неделе ничего не запланировано — спокойно.")
+                Text("Свободная неделя")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .omniContentCard()
             } else {
                 ForEach(nonEmptyDays, id: \.epochDay) { day in
                     VStack(alignment: .leading, spacing: 8) {
+                        let todayEpoch = OmniDateFormat.epochDayFromDate(Date())
                         HStack(spacing: 6) {
-                            Text(OmniDateFormat.formatShortRu(epochDay: day.epochDay))
+                            Text(dayHeaderText(day.epochDay))
                                 .font(.subheadline.weight(.semibold))
+                            if day.epochDay == todayEpoch {
+                                Text("· сегодня")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Color.accentColor)
+                            }
                             if day.isOverloaded {
                                 Text("пик")
                                     .font(.caption2.weight(.bold))
@@ -149,42 +160,78 @@ struct WeekCalendarView: View {
                         .padding(.horizontal, 4)
 
                         ForEach(day.items, id: \.stableId) { item in
-                            HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(OmniDateFormat.colorFromHex(item.subjectColorHex))
-                                    .frame(width: 4, height: 38)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(2)
-                                    HStack(spacing: 6) {
-                                        Text(item.subjectName)
+                            if item.kind == .submissionWindow {
+                                Button {
+                                    openSubject(id: item.subjectId)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(OmniDateFormat.colorFromHex(item.subjectColorHex))
+                                            .frame(width: 7, height: 7)
+                                        Text("Сдача: \(item.subjectName)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        if item.hasLatePenalty {
-                                            Text("· штраф")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(OmniCalmPalette.urgent)
-                                        }
+                                        Spacer()
                                     }
-                                }
-                                Spacer()
-                                Button {
-                                    calendarEventItem = item
-                                } label: {
-                                    Image(systemName: "plus.circle")
-                                        .font(.title3)
+                                    .padding(.horizontal, 8)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Добавить в Календарь")
+                            } else {
+                                Button {
+                                    openSubject(id: item.subjectId)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .fill(OmniDateFormat.colorFromHex(item.subjectColorHex))
+                                            .frame(width: 4, height: 34)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            HStack(spacing: 6) {
+                                                Text(item.subjectName)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                if item.hasLatePenalty {
+                                                    Text("· штраф")
+                                                        .font(.caption.weight(.medium))
+                                                        .foregroundStyle(OmniCalmPalette.urgent)
+                                                }
+                                            }
+                                        }
+                                        Spacer()
+                                    }
+                                    .omniContentCard()
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        calendarEventItem = item
+                                    } label: {
+                                        Label("В календарь", systemImage: "calendar.badge.plus")
+                                    }
+                                }
                             }
-                            .omniContentCard()
                         }
                     }
                 }
             }
         }
+    }
+
+    private func openSubject(id: String) {
+        if let target = store.dashboard.subjects.first(where: { $0.id == id }) {
+            navSubject = target
+            showNavSubject = true
+        }
+    }
+
+    private func dayHeaderText(_ epochDay: Int64) -> String {
+        OmniDateFormat.dateFromEpochDay(epochDay).formatted(
+            .dateTime.weekday(.abbreviated).day().month(.abbreviated).locale(Locale(identifier: "ru_RU"))
+        )
     }
 
     private func weekLabel(_ week: WeekOverloadSummary) -> String {
@@ -207,7 +254,7 @@ struct WeekCalendarView: View {
         do {
             try res.payload.write(to: url, atomically: true, encoding: .utf8)
             exportedIcsURL = url
-            store.showToast("Файл .ics готов — нажмите кнопку «Поделиться»")
+            store.showToast("Файл .ics готов — нажми «Поделиться»")
         } catch {
             store.showToast("Не удалось создать .ics: \(error.localizedDescription)", isError: true)
         }

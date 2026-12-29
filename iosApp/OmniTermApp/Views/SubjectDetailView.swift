@@ -17,10 +17,8 @@ struct SubjectDetailView: View {
     @State private var gradeHistory: [GradeHistoryPoint] = []
     @State private var groupRosters: [GroupRosterSnapshot] = []
 
-    @State private var expandMemories = false
-    @State private var expandRules = false
-    @State private var memorySelectionMode = false
-    @State private var selectedMemoryIds: Set<String> = []
+    @State private var showMemoriesSheet = false
+    @State private var showRulesSheet = false
     @State private var confirmClearAllMemories = false
     @State private var confirmResetBlueprint = false
     @State private var pendingClearGradeSourceId: String? = nil
@@ -63,24 +61,74 @@ struct SubjectDetailView: View {
         .navigationTitle(liveSubject.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    guard !isSyncing else { return }
-                    isSyncing = true
-                    Task { await syncThisSubject() }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        guard !isSyncing else { return }
+                        isSyncing = true
+                        Task { await syncThisSubject() }
+                    } label: {
+                        Label(isSyncing ? "Обновление..." : "Обновить источники", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isSyncing)
+
+                    Button {
+                        guard !isCompilingBlueprint else { return }
+                        isCompilingBlueprint = true
+                        Task {
+                            defer { isCompilingBlueprint = false }
+                            await store.runAction {
+                                try await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
+                            }
+                        }
+                    } label: {
+                        Label(isCompilingBlueprint ? "Настройка ИИ..." : "Настройка ИИ", systemImage: "sparkles")
+                    }
+                    .disabled(isCompilingBlueprint)
+
+                    Button {
+                        showEditSheet = true
+                    } label: {
+                        Label("Изменить курс", systemImage: "pencil")
+                    }
+
+                    Divider()
+
+                    Menu("Режим: \(liveSubject.rules.lifecycleStatus.labelRu)") {
+                        ForEach([CourseLifecycleStatus.active, .relaxed, .completed], id: \.self) { lc in
+                            Button(lc.labelRu) {
+                                Task {
+                                    await store.runAction {
+                                        try await store.bridge.setCourseLifecycleStatus(
+                                            subjectId: liveSubject.id,
+                                            status: lc,
+                                            finalResultLabel: ""
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if liveSubject.rules.lifecycleStatus != .completed {
+                        Menu("Приоритет") {
+                            Button("Авто") {
+                                Task { await setTemperature(nil) }
+                            }
+                            Divider()
+                            ForEach([CourseTemperature.calm, .attention, .burning], id: \.self) { temp in
+                                Button(temp.labelRu) {
+                                    Task { await setTemperature(temp) }
+                                }
+                            }
+                        }
+                    }
                 } label: {
-                    if isSyncing {
+                    if isSyncing || isCompilingBlueprint {
                         ProgressView()
                     } else {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: "ellipsis.circle")
                     }
-                }
-                .disabled(isSyncing)
-
-                Button {
-                    showEditSheet = true
-                } label: {
-                    Image(systemName: "pencil")
                 }
             }
         }
@@ -126,17 +174,18 @@ struct SubjectDetailView: View {
         .sheet(item: $selectedRosterItem) { wrapper in
             GroupPerformanceView(roster: wrapper.roster)
         }
-        .onChange(of: expandMemories) { _, expanded in
-            if !expanded {
-                memorySelectionMode = false
-                selectedMemoryIds = []
-            }
+        .sheet(isPresented: $showMemoriesSheet) {
+            CourseMemoriesSheet(
+                subjectId: liveSubject.id,
+                memories: memories,
+                confirmClearAll: $confirmClearAllMemories
+            )
         }
-        .onChange(of: memories.isEmpty) { _, isEmpty in
-            if isEmpty {
-                memorySelectionMode = false
-                selectedMemoryIds = []
-            }
+        .sheet(isPresented: $showRulesSheet) {
+            CourseRulesSheet(
+                subject: liveSubject,
+                onResetBlueprint: { confirmResetBlueprint = true }
+            )
         }
         .alert("Очистить данные таблицы?", isPresented: Binding(
             get: { pendingClearGradeSourceId != nil },
@@ -163,8 +212,7 @@ struct SubjectDetailView: View {
                         try await store.bridge.deleteAllMemories(subjectId: liveSubject.id)
                     }
                     if res.ok {
-                        selectedMemoryIds = []
-                        memorySelectionMode = false
+                        showMemoriesSheet = false
                     }
                 }
             }
@@ -208,73 +256,38 @@ struct SubjectDetailView: View {
     @ViewBuilder
     private var overviewSections: some View {
         Section {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(liveSubject.displayTargetLabel)
-                        .font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                Text({
+                    let isPassFail = liveSubject.effectiveAssessmentFormat == .passFail
+                    let target = liveSubject.displayTargetLabel
                     if let exam = liveSubject.examEpochDay {
-                        Text("Экзамен: \(OmniDateFormat.formatFullRu(epochDay: exam.int64Value))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        let dateStr = OmniDateFormat.formatFullRu(epochDay: exam.int64Value)
+                        if isPassFail && target.lowercased() == "зачёт" {
+                            return "Зачёт \(dateStr)"
+                        }
+                        let dayLabel = isPassFail ? "зачёт" : "экз."
+                        return "\(target) · \(dayLabel) \(dateStr)"
                     }
-                }
+                    return target
+                }())
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
                 Spacer()
-                if let status = liveStatus {
+                if liveSubject.rules.lifecycleStatus != .active {
+                    Text(liveSubject.rules.lifecycleStatus.labelRu)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+                if let status = liveStatus, status.temperature != .calm {
                     TemperatureBadge(temperature: status.temperature)
                 }
             }
-
-            Menu {
-                ForEach([CourseLifecycleStatus.active, .relaxed, .completed], id: \.self) { lc in
-                    Button(lc.labelRu) {
-                        Task {
-                            await store.runAction {
-                                try await store.bridge.setCourseLifecycleStatus(
-                                    subjectId: liveSubject.id,
-                                    status: lc,
-                                    finalResultLabel: ""
-                                )
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label("Режим курса: \(liveSubject.rules.lifecycleStatus.labelRu)", systemImage: "flag")
-            }
-
-            if liveSubject.rules.lifecycleStatus != .completed {
-                Menu {
-                    Button("Авто (по данным и ИИ)") {
-                        Task { await setTemperature(nil) }
-                    }
-                    Divider()
-                    ForEach([CourseTemperature.calm, .attention, .burning], id: \.self) { temp in
-                        Button(temp.labelRu) {
-                            Task { await setTemperature(temp) }
-                        }
-                    }
-                } label: {
-                    Label("Статус срочности", systemImage: "thermometer.medium")
-                }
-            }
-
-            Button {
-                guard !isCompilingBlueprint else { return }
-                isCompilingBlueprint = true
-                Task {
-                    defer { isCompilingBlueprint = false }
-                    await store.runAction {
-                        try await store.bridge.compileSubjectBlueprint(subjectId: liveSubject.id, userInstruction: "")
-                    }
-                }
-            } label: {
-                if isCompilingBlueprint {
-                    Label("Собираем паспорт курса...", systemImage: "sparkles")
-                } else {
-                    Label("Собрать паспорт курса через ИИ", systemImage: "sparkles")
-                }
-            }
-            .disabled(isCompilingBlueprint)
+            .contentShape(Rectangle())
+            .onTapGesture { showEditSheet = true }
         }
 
         if !gradeSummaries.isEmpty {
@@ -354,7 +367,7 @@ struct SubjectDetailView: View {
 
         Section {
             if checklist.isEmpty {
-                Text("Задач и дедлайнов пока нет")
+                Text("Задач пока нет")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -399,152 +412,42 @@ struct SubjectDetailView: View {
                 Label("Добавить задачу", systemImage: "plus.circle")
             }
         } header: {
-            Text("Задачи и дедлайны")
-        }
-
-        if !memories.isEmpty {
-            Section {
-                DisclosureGroup("Заметки и контекст (\(memories.count))", isExpanded: $expandMemories) {
-                    HStack(spacing: 12) {
-                        if !memorySelectionMode {
-                            Button("Выбрать") {
-                                memorySelectionMode = true
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            Spacer()
-                            Button("Очистить все", role: .destructive) {
-                                confirmClearAllMemories = true
-                            }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                        } else {
-                            let allIds = Set(memories.map { $0.id })
-                            let allSelected = !allIds.isEmpty && selectedMemoryIds.isSuperset(of: allIds)
-                            Button(allSelected ? "Снять все" : "Выбрать все") {
-                                selectedMemoryIds = allSelected ? [] : allIds
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            Spacer()
-                            let liveIds = Array(selectedMemoryIds.intersection(allIds))
-                            Button("Удалить (\(liveIds.count))", role: .destructive) {
-                                guard !liveIds.isEmpty else { return }
-                                Task {
-                                    let res = await store.runAction { try await store.bridge.deleteMemories(memoryIds: liveIds) }
-                                    if res.ok {
-                                        selectedMemoryIds = []
-                                        memorySelectionMode = false
-                                    }
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .disabled(liveIds.isEmpty)
-                            .buttonStyle(.borderless)
-                            Button("Готово") {
-                                memorySelectionMode = false
-                                selectedMemoryIds = []
-                            }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    .padding(.vertical, 2)
-
-                    ForEach(memories, id: \.id) { mem in
-                        let isSelected = selectedMemoryIds.contains(mem.id)
-                        HStack(alignment: .top, spacing: 10) {
-                            if memorySelectionMode {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(isSelected ? Color.red : .secondary)
-                                    .padding(.top, 2)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(mem.category.labelRu)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                    Spacer()
-                                    if !memorySelectionMode {
-                                        Button("Закрыть") {
-                                            Task {
-                                                await store.runAction {
-                                                    try await store.bridge.resolveMemory(memoryId: mem.id)
-                                                }
-                                            }
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.borderless)
-                                    }
-                                }
-                                Text(mem.title)
-                                    .font(.subheadline.weight(.medium))
-                                if !mem.detail.isEmpty {
-                                    Text(mem.detail)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if memorySelectionMode {
-                                if isSelected {
-                                    selectedMemoryIds.remove(mem.id)
-                                } else {
-                                    selectedMemoryIds.insert(mem.id)
-                                }
-                            }
-                        }
-                        .swipeActions {
-                            if !memorySelectionMode {
-                                Button(role: .destructive) {
-                                    Task {
-                                        await store.runAction { try await store.bridge.deleteMemory(memoryId: mem.id) }
-                                    }
-                                } label: {
-                                    Label("Удалить", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let openCount = checklist.filter { $0.status != .done }.count
+            Text(openCount > 0 ? "Задачи (\(openCount))" : "Задачи")
         }
 
         Section {
-            DisclosureGroup("Правила курса", isExpanded: $expandRules) {
-                if let bp = liveSubject.rules.blueprint, !bp.gradingSummary.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(bp.gradingSummary)
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            Task {
-                                await store.runAction {
-                                    try await store.bridge.clearCourseGradingSummary(subjectId: liveSubject.id)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Очистить описание оценивания")
+            if !memories.isEmpty {
+                Button {
+                    showMemoriesSheet = true
+                } label: {
+                    HStack {
+                        Label("Заметки и контекст", systemImage: "note.text")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(memories.count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                if !liveSubject.rules.freeformNotes.isEmpty {
-                    Text(liveSubject.rules.freeformNotes)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button("Изменить правила") {
-                    showEditSheet = true
-                }
-                if liveSubject.rules.blueprint != nil {
-                    Button("Сбросить ИИ-настройку курса", role: .destructive) {
-                        confirmResetBlueprint = true
-                    }
+            }
+
+            Button {
+                showRulesSheet = true
+            } label: {
+                HStack {
+                    Label("Правила курса", systemImage: "slider.horizontal.3")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
             }
         }
@@ -554,7 +457,7 @@ struct SubjectDetailView: View {
     private var sourcesSections: some View {
         Section {
             if sources.isEmpty {
-                Text("Подключите Google Таблицу, сайт курса, Git-репозиторий или PDF/DOCX файл.")
+                Text("Добавь таблицу, сайт или файл.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -589,18 +492,22 @@ struct SubjectDetailView: View {
                     }
                 }
             }
-            Button {
-                showAddSourceSheet = true
+            Menu {
+                Button {
+                    showAddSourceSheet = true
+                } label: {
+                    Label("Ссылка", systemImage: "link")
+                }
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Label("Файл", systemImage: "doc")
+                }
             } label: {
-                Label("Подключить ссылку / таблицу", systemImage: "link.badge.plus")
-            }
-            Button {
-                showFileImporter = true
-            } label: {
-                Label("Прикрепить PDF / DOCX / TXT", systemImage: "doc.badge.plus")
+                Label("Добавить источник", systemImage: "plus.circle")
             }
         } header: {
-            Text("Подключённые источники")
+            Text("Источники")
         }
     }
 
@@ -642,16 +549,26 @@ private struct AddSourceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                TextField("URL (https://...)", text: $url)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: url) { _, newValue in
+                        let low = newValue.lowercased()
+                        if low.contains("/git/") || low.contains("github.com") || low.contains("gitlab") {
+                            sourceType = .gitRepo
+                        } else if low.contains("docs.google.com/spreadsheets") && sourceType != .googleSheetSyllabus {
+                            sourceType = .googleSheetGrades
+                        } else if low.hasPrefix("http") && !low.contains("docs.google.com/spreadsheets") {
+                            sourceType = .webPage
+                        }
+                    }
                 Picker("Тип источника", selection: $sourceType) {
                     ForEach(linkTypes, id: \.self) { t in
                         Text(t.labelRu).tag(t)
                     }
                 }
-                TextField("Название (например, Таблица баллов)", text: $title)
-                TextField("URL (https://...)", text: $url)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                TextField("Название (необяз.)", text: $title)
             }
             .navigationTitle("Новый источник")
             .navigationBarTitleDisplayMode(.inline)
@@ -698,15 +615,19 @@ private struct AddTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Название задачи", text: $title)
-                Picker("Тип", selection: $kind) {
-                    ForEach([TaskKind.homework, .lab, .test, .examQuestion, .other], id: \.self) { k in
-                        Text(k.labelRu).tag(k)
+                Section("Задача") {
+                    TextField("Название задачи", text: $title)
+                    Picker("Тип", selection: $kind) {
+                        ForEach([TaskKind.homework, .lab, .test, .examQuestion, .other], id: \.self) { k in
+                            Text(k.labelRu).tag(k)
+                        }
                     }
                 }
-                Toggle("Дедлайн", isOn: $hasDueDate)
-                if hasDueDate {
-                    DatePicker("Срок сдачи", selection: $dueDate, displayedComponents: .date)
+                Section("Срок") {
+                    Toggle("Дедлайн", isOn: $hasDueDate)
+                    if hasDueDate {
+                        DatePicker("Срок сдачи", selection: $dueDate, displayedComponents: .date)
+                    }
                 }
             }
             .navigationTitle("Новая задача")
@@ -735,6 +656,211 @@ private struct AddTaskSheet: View {
                     }
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || isSaving)
                 }
+            }
+        }
+    }
+}
+
+private struct CourseMemoriesSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let subjectId: String
+    let memories: [SubjectMemoryEntry]
+    @Binding var confirmClearAll: Bool
+
+    @State private var selectionMode = false
+    @State private var selectedIds: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if memories.isEmpty {
+                    ContentUnavailableView("Заметок нет", systemImage: "note.text")
+                } else {
+                    ForEach(memories, id: \.id) { mem in
+                        let isSelected = selectedIds.contains(mem.id)
+                        HStack(alignment: .top, spacing: 10) {
+                            if selectionMode {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? Color.red : .secondary)
+                                    .padding(.top, 2)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(mem.category.labelRu)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                    Spacer()
+                                    if !selectionMode {
+                                        Button("Закрыть") {
+                                            Task {
+                                                await store.runAction {
+                                                    try await store.bridge.resolveMemory(memoryId: mem.id)
+                                                }
+                                            }
+                                        }
+                                        .font(.caption)
+                                        .buttonStyle(.borderless)
+                                    }
+                                }
+                                Text(mem.title)
+                                    .font(.subheadline.weight(.medium))
+                                if !mem.detail.isEmpty {
+                                    Text(mem.detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if selectionMode {
+                                if isSelected { selectedIds.remove(mem.id) } else { selectedIds.insert(mem.id) }
+                            }
+                        }
+                        .swipeActions {
+                            if !selectionMode {
+                                Button(role: .destructive) {
+                                    Task {
+                                        await store.runAction { try await store.bridge.deleteMemory(memoryId: mem.id) }
+                                    }
+                                } label: {
+                                    Label("Удалить", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(selectionMode ? "Выбрано: \(selectedIds.count)" : "Заметки и контекст")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(selectionMode ? "Готово" : "Закрыть") {
+                        if selectionMode {
+                            selectionMode = false
+                            selectedIds = []
+                        } else {
+                            dismiss()
+                        }
+                    }
+                }
+                if !memories.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if selectionMode {
+                            let allIds = Set(memories.map { $0.id })
+                            let liveIds = Array(selectedIds.intersection(allIds))
+                            Button("Удалить (\(liveIds.count))", role: .destructive) {
+                                guard !liveIds.isEmpty else { return }
+                                Task {
+                                    let res = await store.runAction { try await store.bridge.deleteMemories(memoryIds: liveIds) }
+                                    if res.ok {
+                                        selectedIds = []
+                                        selectionMode = false
+                                    }
+                                }
+                            }
+                            .disabled(liveIds.isEmpty)
+                        } else {
+                            Menu {
+                                Button("Выбрать") { selectionMode = true }
+                                Button("Очистить все", role: .destructive) { confirmClearAll = true }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct CourseRulesSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let subject: Subject
+    let onResetBlueprint: () -> Void
+
+    @State private var freeformNotes: String = ""
+    @State private var isSaving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let bp = subject.rules.blueprint, !bp.gradingSummary.isEmpty {
+                    Section("Описание оценивания") {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(bp.gradingSummary)
+                                .font(.subheadline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                Task {
+                                    await store.runAction {
+                                        try await store.bridge.clearCourseGradingSummary(subjectId: subject.id)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Section("Заметки и условия") {
+                    TextField("Пороги, штрафы, особые условия...", text: $freeformNotes, axis: .vertical)
+                        .lineLimit(4...8)
+                }
+
+                if subject.rules.blueprint != nil {
+                    Section {
+                        Button("Сбросить ИИ-настройку курса", role: .destructive) {
+                            dismiss()
+                            onResetBlueprint()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Правила курса")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        guard !isSaving else { return }
+                        let trimmed = freeformNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed != subject.rules.freeformNotes.trimmingCharacters(in: .whitespacesAndNewlines) {
+                            isSaving = true
+                            Task {
+                                defer { isSaving = false }
+                                _ = await store.runAction {
+                                    try await store.bridge.createOrUpdateSubject(
+                                        id: subject.id,
+                                        name: subject.name,
+                                        targetGrade: subject.targetGrade,
+                                        examEpochDay: subject.examEpochDay,
+                                        weeklyClassHours: subject.weeklyClassHours,
+                                        submissionDays: subject.submissionDaysOfWeek,
+                                        gradingSystem: subject.rules.gradingSystem,
+                                        passThreshold: subject.rules.passThreshold,
+                                        freeformNotes: trimmed,
+                                        filterByAcademicGroup: subject.rules.filterByAcademicGroup,
+                                        customCohortMarker: subject.rules.customCohortMarker
+                                    )
+                                }
+                                dismiss()
+                            }
+                        } else {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                freeformNotes = subject.rules.freeformNotes
             }
         }
     }

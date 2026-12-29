@@ -293,12 +293,12 @@ class SubjectDetailViewModel(
                     sheetSources.forEach { src ->
                         syncSource(src.id, allowLlmNormalization = false)
                     }
-                    _events.tryEmit("Предмет и выборка в таблицах обновлены")
+                    _events.tryEmit("Курс и выборка в таблицах обновлены")
                 } else {
-                    _events.tryEmit("Предмет обновлён")
+                    _events.tryEmit("Курс обновлён")
                 }
             } else {
-                _events.tryEmit("Предмет обновлён")
+                _events.tryEmit("Курс обновлён")
             }
         }
     }

@@ -66,7 +66,7 @@ struct OnboardingView: View {
                             .autocorrectionDisabled()
                     }
 
-                    SecureField("API-ключ (хранится в iOS Keychain)", text: $apiKey)
+                    SecureField("API-ключ", text: $apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
@@ -76,7 +76,7 @@ struct OnboardingView: View {
                 } header: {
                     Text("Настройка ИИ")
                 } footer: {
-                    Text("API-ключ можно ввести позже в «Настройках». Ключи шифруются в аппаратном Apple Keychain.")
+                    Text("ИИ нужен для вбросов, Telegram и плана. Ключ можно ввести позже в «Настройках».")
                 }
 
                 Section {

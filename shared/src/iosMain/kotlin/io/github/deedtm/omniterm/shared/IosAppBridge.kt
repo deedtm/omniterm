@@ -422,7 +422,7 @@ class IosAppBridge {
         val report = syncAllSourcesUseCase(subjectId = subjectId, allowLlmNormalization = false)
         val ok = report.failedMessages.isEmpty()
         val msg = if (report.total == 0) {
-            "У предмета нет источников"
+            "У курса нет источников"
         } else if (ok) {
             "Обновлено: ${report.succeeded}/${report.total}"
         } else {
@@ -449,9 +449,9 @@ class IosAppBridge {
         freeformNotes: String,
         filterByAcademicGroup: Boolean = true,
         customCohortMarker: String = "",
-    ): IosActionResult = runAction("Предмет сохранён") {
+    ): IosActionResult = runAction("Курс сохранён") {
         val trimmed = name.trim()
-        require(trimmed.isNotEmpty()) { "Введите название предмета" }
+        require(trimmed.isNotEmpty()) { "Введи название курса" }
         val existing = id?.let { subjectRepository.observeSubject(it).first() }
         val resolvedMarker = customCohortMarker.trim()
         val cohortChanged = existing != null && (
@@ -482,18 +482,18 @@ class IosAppBridge {
         if (cohortChanged) {
             val report = syncAllSourcesUseCase(subjectId = subject.id, allowLlmNormalization = false)
             if (report.failedMessages.isNotEmpty()) {
-                error("Предмет сохранён, но не удалось обновить таблицы (${report.failedMessages.size}/${report.total})")
+                error("Курс сохранён, но не удалось обновить таблицы (${report.failedMessages.size}/${report.total})")
             }
         }
     }
 
-    suspend fun deleteSubject(subjectId: String): IosActionResult = runAction("Предмет удалён") {
+    suspend fun deleteSubject(subjectId: String): IosActionResult = runAction("Курс удалён") {
         subjectRepository.deleteSubject(subjectId)
     }
 
     suspend fun setSubjectManualTemperature(subjectId: String, temp: CourseTemperature?): IosActionResult =
         runAction("Статус обновлён") {
-            val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+            val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
             subjectRepository.upsertSubject(
                 existing.copy(rules = existing.rules.copy(manualTemperature = temp)),
             )
@@ -501,7 +501,7 @@ class IosAppBridge {
 
     suspend fun resolveSubjectFact(subjectId: String, factId: String): IosActionResult =
         runAction("Факт закрыт") {
-            val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+            val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
             val updated = existing.rules.activeFacts.map { f ->
                 if (f.id == factId) f.copy(resolved = true) else f
             }
@@ -547,7 +547,7 @@ class IosAppBridge {
         runAction("Пункт скрыт") {
             val clean = taskTitle.trim()
             if (clean.isEmpty()) return@runAction
-            val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+            val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
             val existing = subj.rules.dismissedSheetTaskTitles
             if (existing.none { it.equals(clean, ignoreCase = true) }) {
                 subjectRepository.upsertSubject(
@@ -569,7 +569,7 @@ class IosAppBridge {
     }
 
     suspend fun clearCourseGradingSummary(subjectId: String): IosActionResult = runAction("Описание очищено") {
-        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
         subjectRepository.upsertSubject(
             subj.copy(
                 rules = subj.rules.copy(
@@ -581,7 +581,7 @@ class IosAppBridge {
     }
 
     suspend fun resetCourseBlueprint(subjectId: String): IosActionResult = runAction("ИИ-настройка курса сброшена") {
-        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        val subj = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
         subjectRepository.upsertSubject(
             subj.copy(
                 rules = subj.rules.copy(
@@ -646,7 +646,7 @@ class IosAppBridge {
 
     suspend fun importSubjectsFromSchedule(scheduleUrlOrHtml: String, groupCode: String): IosActionResult =
         when (val res = importScheduleUseCase(scheduleUrlOrHtml.trim(), groupCode.trim())) {
-            is AppResult.Success -> IosActionResult(true, "Импортировано предметов: ${res.value.size}")
+            is AppResult.Success -> IosActionResult(true, "Импортировано курсов: ${res.value.size}")
             is AppResult.Failure -> IosActionResult(false, res.error.message)
         }
 
@@ -802,7 +802,7 @@ class IosAppBridge {
             CourseLifecycleStatus.ACTIVE -> "Курс снова активен"
         },
     ) {
-        val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Предмет не найден")
+        val existing = subjectRepository.observeSubject(subjectId).first() ?: error("Курс не найден")
         val updated = existing.copy(
             rules = existing.rules.copy(
                 lifecycleStatus = status,
@@ -831,7 +831,7 @@ class IosAppBridge {
 
     suspend fun importBackupJson(json: String): IosActionResult =
         when (val res = importBackupUseCase(json)) {
-            is AppResult.Success -> IosActionResult(true, "Восстановлено предметов: ${res.value}")
+            is AppResult.Success -> IosActionResult(true, "Восстановлено курсов: ${res.value}")
             is AppResult.Failure -> IosActionResult(false, res.error.message)
         }
 

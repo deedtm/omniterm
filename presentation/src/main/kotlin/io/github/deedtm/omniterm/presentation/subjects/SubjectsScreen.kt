@@ -1,7 +1,9 @@
 package io.github.deedtm.omniterm.presentation.subjects
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -52,6 +56,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -85,12 +90,14 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun SubjectsScreen(
     onOpenSubject: (String) -> Unit,
+    onOpenInbox: () -> Unit = {},
     viewModel: SubjectsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showAddDialog by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showImportScheduleDialog by remember { mutableStateOf(false) }
     var showGeneralNotesSheet by remember { mutableStateOf(false) }
     var editingSubject by remember { mutableStateOf<Subject?>(null) }
@@ -117,48 +124,24 @@ fun SubjectsScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 title = {
-                    Column {
-                        Text(
-                            text = "Курсы",
-                            style = MaterialTheme.typography.headlineMedium,
-                        )
-                        if (state.subjects.isNotEmpty()) {
-                            val sub = buildString {
-                                append("Активных: ${activeSubjects.size}")
-                                if (completedSubjects.isNotEmpty()) {
-                                    append(" · сдано: ${completedSubjects.size}")
-                                }
-                            }
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Курсы",
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
                 },
                 actions = {
-                    IconButton(onClick = { showGeneralNotesSheet = true }) {
-                        if (state.generalMemories.isNotEmpty()) {
-                            BadgedBox(
-                                badge = {
-                                    Badge { Text("${state.generalMemories.size}") }
-                                },
-                            ) {
-                                Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Общие заметки")
-                            }
-                        } else {
-                            Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Общие заметки")
-                        }
+                    FilledTonalIconButton(
+                        onClick = onOpenInbox,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "Вброс",
+                        )
                     }
-                    FilledTonalIconButton(onClick = viewModel::syncAll, enabled = !state.isBusy) {
-                        if (state.isBusy) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Обновить все источники")
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
                     Box {
                         FilledTonalIconButton(onClick = { showAddMenu = true }) {
                             Icon(Icons.Outlined.Add, contentDescription = "Добавить")
@@ -183,28 +166,66 @@ fun SubjectsScreen(
                                     showImportScheduleDialog = true
                                 },
                             )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            if (state.isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else if (state.generalMemories.isNotEmpty()) {
+                                BadgedBox(badge = { Badge() }) {
+                                    Icon(Icons.Outlined.MoreVert, contentDescription = "Ещё")
+                                }
+                            } else {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "Ещё")
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    val count = state.generalMemories.size
+                                    Text(if (count > 0) "Общие заметки ($count)" else "Общие заметки")
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showGeneralNotesSheet = true
+                                },
+                            )
                             if (activeSubjects.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Даты экзаменов") },
+                                    leadingIcon = { Icon(Icons.Outlined.Event, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showBatchExamDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Обновить всё") },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                    enabled = !state.isBusy,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.syncAll()
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Настроить с ИИ") },
                                     leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
                                     enabled = !state.isBusy && !state.isAiBusy,
                                     onClick = {
-                                        showAddMenu = false
+                                        showOverflowMenu = false
                                         viewModel.compileAllWithAi(null, null)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Даты экзаменов") },
-                                    leadingIcon = { Icon(Icons.Outlined.Event, contentDescription = null) },
-                                    onClick = {
-                                        showAddMenu = false
-                                        showBatchExamDialog = true
                                     },
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(4.dp))
                 },
             )
         },
@@ -233,14 +254,14 @@ fun SubjectsScreen(
             } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.subjects.isEmpty()) {
                 item {
                     EmptyStateCard(
                         title = "Курсов пока нет",
-                        subtitle = "Вкинь расписание через «Вброс» или меню «+» — ИИ сам создаст предметы с правилами.",
+                        subtitle = "Отправь расписание через «Вброс» или нажми «+».",
                         actionLabel = "Настроить с ИИ",
                         onAction = viewModel::openAiSemesterSetup,
                     )
@@ -411,6 +432,7 @@ fun SubjectsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SubjectListRow(
     idx: Int,
@@ -434,119 +456,121 @@ private fun SubjectListRow(
         SubjectIconCatalog.resolveIcon(subject)
     }
 
-    Surface(
-        onClick = onClick,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(24.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuOpen = true },
+                ),
         ) {
-            ExpressiveAvatarBadge(
-                containerColor = badgeBg,
-                contentColor = badgeFg,
-                icon = subjectIcon,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = subject.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ExpressiveAvatarBadge(
+                    containerColor = badgeBg,
+                    contentColor = badgeFg,
+                    icon = subjectIcon,
                 )
-                val goalPart = when (lifecycle) {
-                    CourseLifecycleStatus.COMPLETED -> subject.rules.finalResultLabel.ifBlank { "Сдан" }
-                    CourseLifecycleStatus.RELAXED -> "Спокойный режим"
-                    CourseLifecycleStatus.ACTIVE -> if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) {
-                        "Зачёт"
-                    } else {
-                        "Цель ${subject.targetGrade}"
-                    }
-                }
-                val examPart = if (lifecycle != CourseLifecycleStatus.COMPLETED) {
-                    subject.examEpochDay?.let { " · экз. ${formatEpochDayRu(it)}" }.orEmpty()
-                } else {
-                    ""
-                }
-                val srcPart = if (sources.isNotEmpty()) " · ист. ${sources.size}" else ""
-                Text(
-                    text = "$goalPart$examPart$srcPart",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (lifecycle == CourseLifecycleStatus.COMPLETED) sem.completed else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        Icons.Outlined.MoreVert,
-                        contentDescription = "Действия",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Изменить") },
-                        onClick = {
-                            menuOpen = false
-                            onEdit()
-                        },
+                    Text(
+                        text = subject.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (lifecycle != CourseLifecycleStatus.RELAXED && lifecycle != CourseLifecycleStatus.COMPLETED) {
-                        DropdownMenuItem(
-                            text = { Text("Спокойный режим") },
-                            onClick = {
-                                menuOpen = false
-                                onSetLifecycle(CourseLifecycleStatus.RELAXED)
-                            },
-                        )
-                    } else if (lifecycle == CourseLifecycleStatus.RELAXED) {
-                        DropdownMenuItem(
-                            text = { Text("Обычный режим") },
-                            onClick = {
-                                menuOpen = false
-                                onSetLifecycle(CourseLifecycleStatus.ACTIVE)
-                            },
-                        )
+                    val goalPart = when (lifecycle) {
+                        CourseLifecycleStatus.COMPLETED -> subject.rules.finalResultLabel.ifBlank { "Сдан" }
+                        CourseLifecycleStatus.RELAXED -> "Спокойный режим"
+                        CourseLifecycleStatus.ACTIVE -> if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) {
+                            "Зачёт"
+                        } else {
+                            "Цель ${subject.targetGrade}"
+                        }
                     }
-                    if (lifecycle != CourseLifecycleStatus.COMPLETED) {
-                        DropdownMenuItem(
-                            text = { Text("Завершить курс") },
-                            onClick = {
-                                menuOpen = false
-                                onSetLifecycle(CourseLifecycleStatus.COMPLETED)
-                            },
-                        )
+                    val isActivePassFail = lifecycle == CourseLifecycleStatus.ACTIVE &&
+                        subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL
+                    val examPart = if (lifecycle != CourseLifecycleStatus.COMPLETED) {
+                        subject.examEpochDay?.let {
+                            val dayLabel = if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) "зачёт" else "экз."
+                            if (isActivePassFail) " ${formatEpochDayRu(it)}" else " · $dayLabel ${formatEpochDayRu(it)}"
+                        }.orEmpty()
                     } else {
-                        DropdownMenuItem(
-                            text = { Text("Вернуть в работу") },
-                            onClick = {
-                                menuOpen = false
-                                onSetLifecycle(CourseLifecycleStatus.ACTIVE)
-                            },
-                        )
+                        ""
                     }
-                    DropdownMenuItem(
-                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
+                    val srcPart = if (sources.isNotEmpty()) " · ист. ${sources.size}" else ""
+                    Text(
+                        text = "$goalPart$examPart$srcPart",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (lifecycle == CourseLifecycleStatus.COMPLETED) sem.completed else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Изменить") },
+                onClick = {
+                    menuOpen = false
+                    onEdit()
+                },
+            )
+            if (lifecycle != CourseLifecycleStatus.RELAXED && lifecycle != CourseLifecycleStatus.COMPLETED) {
+                DropdownMenuItem(
+                    text = { Text("Спокойный режим") },
+                    onClick = {
+                        menuOpen = false
+                        onSetLifecycle(CourseLifecycleStatus.RELAXED)
+                    },
+                )
+            } else if (lifecycle == CourseLifecycleStatus.RELAXED) {
+                DropdownMenuItem(
+                    text = { Text("Обычный режим") },
+                    onClick = {
+                        menuOpen = false
+                        onSetLifecycle(CourseLifecycleStatus.ACTIVE)
+                    },
+                )
+            }
+            if (lifecycle != CourseLifecycleStatus.COMPLETED) {
+                DropdownMenuItem(
+                    text = { Text("Завершить курс") },
+                    onClick = {
+                        menuOpen = false
+                        onSetLifecycle(CourseLifecycleStatus.COMPLETED)
+                    },
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text("Вернуть в работу") },
+                    onClick = {
+                        menuOpen = false
+                        onSetLifecycle(CourseLifecycleStatus.ACTIVE)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    menuOpen = false
+                    onDelete()
+                },
+            )
         }
     }
 }
@@ -566,6 +590,7 @@ private fun GeneralMemoriesSheet(
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(entries.isEmpty()) {
         if (entries.isEmpty()) {
@@ -574,61 +599,87 @@ private fun GeneralMemoriesSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Общие заметки (${entries.size})",
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Text(
-                text = "Справка, расписания и заметки вне конкретных курсов.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            val activeIds = entries.map { it.id }.toSet()
+            val liveSelected = selectedIds.intersect(activeIds)
+            val expiredIds = entries
+                .filter { it.decayTier(today) == io.github.deedtm.omniterm.domain.model.MemoryDecayTier.EXPIRED }
+                .map { it.id }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (entries.isNotEmpty()) "Общие заметки (${entries.size})" else "Общие заметки",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (entries.isNotEmpty() && !selectionMode) {
+                    Box {
+                        IconButton(onClick = { headerMenuOpen = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Действия")
+                        }
+                        DropdownMenu(
+                            expanded = headerMenuOpen,
+                            onDismissRequest = { headerMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Выбрать") },
+                                onClick = {
+                                    headerMenuOpen = false
+                                    selectionMode = true
+                                },
+                            )
+                            if (expiredIds.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Убрать устаревшие (${expiredIds.size})") },
+                                    onClick = {
+                                        headerMenuOpen = false
+                                        onDeleteMany(expiredIds)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Очистить все", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    headerMenuOpen = false
+                                    confirmClearAll = true
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             if (entries.isEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Пока пусто. Отправь ссылку, фото или текст через «Вброс».",
+                        text = "Заметок пока нет",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
             } else {
-                val activeIds = entries.map { it.id }.toSet()
-                val liveSelected = selectedIds.intersect(activeIds)
-                val expiredIds = entries
-                    .filter { it.decayTier(today) == io.github.deedtm.omniterm.domain.model.MemoryDecayTier.EXPIRED }
-                    .map { it.id }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (!selectionMode) {
-                        TextButton(onClick = { selectionMode = true }) {
-                            Text("Выбрать", maxLines = 1, softWrap = false)
-                        }
-                        if (expiredIds.isNotEmpty()) {
-                            TextButton(onClick = { onDeleteMany(expiredIds) }) {
-                                Text("Убрать устаревшие (${expiredIds.size})", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        TextButton(onClick = { confirmClearAll = true }) {
-                            Text("Очистить все", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
-                        }
-                    } else {
+                if (selectionMode) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         val allSelected = liveSelected.size == activeIds.size && activeIds.isNotEmpty()
                         TextButton(
                             onClick = { selectedIds = if (allSelected) emptySet() else activeIds },
@@ -669,33 +720,36 @@ private fun GeneralMemoriesSheet(
                     items(entries, key = { it.id }) { entry ->
                         val tier = entry.decayTier(today)
                         val isChecked = entry.id in liveSelected
+                        var menuOpen by remember(entry.id) { mutableStateOf(false) }
+                        Box(modifier = Modifier.fillMaxWidth()) {
                         Surface(
                             color = if (selectionMode && isChecked) {
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
                             } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             },
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (selectionMode) {
-                                        Modifier.clickable {
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectionMode) {
                                             selectedIds = if (isChecked) {
                                                 selectedIds - entry.id
                                             } else {
                                                 selectedIds + entry.id
                                             }
                                         }
-                                    } else {
-                                        Modifier
+                                    },
+                                    onLongClick = {
+                                        if (!selectionMode) menuOpen = true
                                     },
                                 ),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = if (selectionMode) 4.dp else 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                    .padding(start = if (selectionMode) 4.dp else 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (selectionMode) {
@@ -726,8 +780,13 @@ private fun GeneralMemoriesSheet(
                                                 modifier = Modifier.size(13.dp),
                                             )
                                         }
+                                        val tierLabel = if (tier != io.github.deedtm.omniterm.domain.model.MemoryDecayTier.FRESH) {
+                                            " · ${tier.labelRu}"
+                                        } else {
+                                            ""
+                                        }
                                         Text(
-                                            text = "${entry.category.labelRu} · ${tier.labelRu}",
+                                            text = "${entry.category.labelRu}$tierLabel",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -750,56 +809,44 @@ private fun GeneralMemoriesSheet(
                                         )
                                     }
                                 }
-                                if (!selectionMode) {
-                                    var menuOpen by remember(entry.id) { mutableStateOf(false) }
-                                    Box {
-                                        IconButton(
-                                            onClick = { menuOpen = true },
-                                            modifier = Modifier.size(48.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.MoreVert,
-                                                contentDescription = "Действия с заметкой",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuOpen,
-                                            onDismissRequest = { menuOpen = false },
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                                        contentDescription = null,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    menuOpen = false
-                                                    onTogglePin(entry)
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Закрыть") },
-                                                leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
-                                                onClick = {
-                                                    menuOpen = false
-                                                    onResolve(entry.id)
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
-                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                                onClick = {
-                                                    menuOpen = false
-                                                    onDelete(entry.id)
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
                             }
+                        }
+                        if (!selectionMode) {
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (entry.pinned) "Открепить" else "Закрепить") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (entry.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onTogglePin(entry)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Закрыть") },
+                                    leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onResolve(entry.id)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onDelete(entry.id)
+                                    },
+                                )
+                            }
+                        }
                         }
                     }
                 }

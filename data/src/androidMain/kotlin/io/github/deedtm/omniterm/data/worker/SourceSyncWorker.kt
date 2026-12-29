@@ -69,9 +69,9 @@ class SourceSyncWorker(
                     if (tgRes is AppResult.Success && tgRes.value.autoAppliedCount > 0) {
                         val r = tgRes.value
                         val summary = r.parseResult?.summary?.takeIf { it.isNotBlank() }
-                            ?: "Применено обновлений: ${r.autoAppliedCount}"
+                            ?: "Применено: ${r.autoAppliedCount}"
                         notificationHelper.postDigest(
-                            title = "OmniTerm · Новости из «${r.folderTitle}»",
+                            title = "Telegram · ${r.folderTitle}",
                             body = summary,
                             notificationId = 1001,
                         )
@@ -102,13 +102,10 @@ class SourceSyncWorker(
                             1L -> "завтра"
                             else -> "через $diff дн."
                         }
-                        val verb = when (upcoming.kind) {
-                            TaskKind.TEST, TaskKind.EXAM_QUESTION -> "Пора готовиться!"
-                            else -> "Не забудь закрыть вовремя."
-                        }
+                        val penaltySuffix = if (upcoming.hasLatePenalty) " · штраф" else ""
                         notificationHelper.postReminder(
-                            title = "Скоро: $subjName ($whenWord)",
-                            body = "${upcoming.title} — $verb",
+                            title = "$subjName · $whenWord",
+                            body = "${upcoming.title}$penaltySuffix",
                             openInbox = false,
                             notificationId = 2001,
                         )
@@ -126,8 +123,8 @@ class SourceSyncWorker(
                         val diff = (soonExam.examEpochDay ?: todayEpochDay) - todayEpochDay
                         val whenWord = if (diff == 1L) "завтра" else "через $diff дн."
                         notificationHelper.postReminder(
-                            title = "Скоро экзамен: ${soonExam.name}",
-                            body = "До сдачи $whenWord — проверь главные темы и барьеры.",
+                            title = "Экзамен · ${soonExam.name}",
+                            body = whenWord.replaceFirstChar { it.uppercase() },
                             openInbox = false,
                             notificationId = 2002,
                         )
@@ -143,10 +140,10 @@ class SourceSyncWorker(
                     val key = "done_${passed.id}_$todayEpochDay"
                     if (key !in notifiedKeys) {
                         val subjName = subjectsById[passed.subjectId]?.name ?: "Курс"
-                        notificationHelper.postReminder(
-                            title = "Сдал $subjName — ${passed.title}?",
-                            body = "Нажми, чтобы сделать короткий вброс — ИИ сам закроет задачу и обновит план.",
-                            openInbox = true,
+                        notificationHelper.postPostDeadlineCheckIn(
+                            title = "$subjName: ${passed.title}",
+                            body = "Сдал? Отметь или сделай вброс",
+                            taskItemId = passed.id,
                             notificationId = 2003,
                         )
                         newlyNotified.add(key)

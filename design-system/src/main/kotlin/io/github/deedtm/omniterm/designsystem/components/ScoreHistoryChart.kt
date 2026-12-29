@@ -90,8 +90,14 @@ fun ScoreHistoryChart(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val sText = selected.studentScore?.let { fmtChartNum(it) } ?: "—"
-            val mText = selected.groupMedian?.let { "мед. ${fmtChartNum(it)}" } ?: ""
+            val sVal = selected.studentScore
+            val mVal = selected.groupMedian
+            val sText = sVal?.let { fmtChartNum(it) } ?: "—"
+            val mText = when {
+                sVal != null && mVal != null && kotlin.math.abs(sVal - mVal) < 0.05 -> "= мед."
+                mVal != null -> "мед. ${fmtChartNum(mVal)}"
+                else -> ""
+            }
             Text(
                 text = listOf(sText, mText).filter { it.isNotEmpty() }.joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
@@ -235,10 +241,10 @@ fun ScoreHistoryChart(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LegendDot(color = primaryColor, label = "Вы")
+            LegendDot(color = primaryColor, label = "Ты")
             LegendDot(color = medianColor, label = "Медиана")
             if (validPoints.any { it.groupP25 != null && it.groupP75 != null }) {
-                LegendDot(color = sem.onTrack.copy(alpha = 0.45f), label = "P25–P75")
+                LegendDot(color = sem.onTrack.copy(alpha = 0.45f), label = "Середина группы")
             }
         }
     }

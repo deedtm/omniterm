@@ -114,7 +114,7 @@ class TelegramTdLibRepository(
         withContext(dispatchers.io) {
             if (apiId <= 0 || apiHash.trim().length < 16) {
                 return@withContext AppResult.Failure(
-                    AppError.Parse("Укажите корректные API ID (число) и API Hash с my.telegram.org"),
+                    AppError.Parse("Укажи корректные API ID (число) и API Hash с my.telegram.org"),
                 )
             }
             val currentCfg = preferencesStore.observeTelegramConfig().first()
@@ -135,7 +135,7 @@ class TelegramTdLibRepository(
     override suspend fun submitPhone(phone: String): AppResult<Unit> = withContext(dispatchers.io) {
         val cleaned = phone.trim()
         if (cleaned.length < 7) {
-            return@withContext AppResult.Failure(AppError.Parse("Введите номер в международном формате (+7...)"))
+            return@withContext AppResult.Failure(AppError.Parse("Введи номер в международном формате (+7...)"))
         }
         val td = client ?: return@withContext AppResult.Failure(AppError.Network("Клиент Telegram не запущен"))
         val settings = PhoneNumberAuthenticationSettings(
@@ -187,7 +187,7 @@ class TelegramTdLibRepository(
     override suspend fun submitCode(code: String): AppResult<Unit> = withContext(dispatchers.io) {
         val cleaned = code.trim()
         if (cleaned.isEmpty()) {
-            return@withContext AppResult.Failure(AppError.Parse("Введите код подтверждения"))
+            return@withContext AppResult.Failure(AppError.Parse("Введи код подтверждения"))
         }
         val td = client ?: return@withContext AppResult.Failure(AppError.Network("Клиент Telegram не запущен"))
         when (val res = td.checkAuthenticationCode(cleaned)) {
@@ -201,7 +201,7 @@ class TelegramTdLibRepository(
 
     override suspend fun submitPassword(password: String): AppResult<Unit> = withContext(dispatchers.io) {
         if (password.isEmpty()) {
-            return@withContext AppResult.Failure(AppError.Parse("Введите облачный пароль"))
+            return@withContext AppResult.Failure(AppError.Parse("Введи облачный пароль"))
         }
         val td = client ?: return@withContext AppResult.Failure(AppError.Network("Клиент Telegram не запущен"))
         when (val res = td.checkAuthenticationPassword(password)) {
@@ -271,7 +271,7 @@ class TelegramTdLibRepository(
         if (started is AppResult.Failure) return@withContext started
         val td = client ?: return@withContext AppResult.Failure(AppError.Network("Telegram не подключён"))
         if (_status.value.step != TelegramAuthStep.READY) {
-            return@withContext AppResult.Failure(AppError.Network("Сначала завершите вход в Telegram"))
+            return@withContext AppResult.Failure(AppError.Network("Сначала заверши вход в Telegram"))
         }
 
         val cfg = preferencesStore.observeTelegramConfig().first()
@@ -281,7 +281,7 @@ class TelegramTdLibRepository(
                 folders.firstOrNull { it.title.equals(wanted, ignoreCase = true) }
                     ?: folders.firstOrNull { it.title.contains(wanted, ignoreCase = true) }
             }
-            ?: return@withContext AppResult.Failure(AppError.Parse("Сначала выберите учебную папку"))
+            ?: return@withContext AppResult.Failure(AppError.Parse("Сначала выбери учебную папку"))
 
         val chatList = ChatListFolder(resolvedFolder.id)
         runCatching { td.loadChats(chatList, 60) }
@@ -359,7 +359,7 @@ class TelegramTdLibRepository(
         if (started is AppResult.Failure) return@withContext started
         val td = client ?: return@withContext AppResult.Failure(AppError.Network("Telegram не подключён"))
         if (_status.value.step != TelegramAuthStep.READY) {
-            return@withContext AppResult.Failure(AppError.Network("Сначала завершите вход в Telegram"))
+            return@withContext AppResult.Failure(AppError.Network("Сначала заверши вход в Telegram"))
         }
         runCatching { td.loadChats(null, 50) }
         delay(350L)
@@ -401,7 +401,7 @@ class TelegramTdLibRepository(
             val started = connectIfConfigured()
             if (started is AppResult.Failure) return@withContext started
             val td = client ?: return@withContext AppResult.Failure(
-                AppError.Network("Telegram не настроен. Подключите его в «Настройках»."),
+                AppError.Network("Telegram не настроен. Подключи его в «Настройках»."),
             )
 
             var waitAttempts = 0
@@ -411,7 +411,7 @@ class TelegramTdLibRepository(
             }
             if (_status.value.step != TelegramAuthStep.READY) {
                 return@withContext AppResult.Failure(
-                    AppError.Network("Telegram не авторизован (${_status.value.step.labelRu}). Завершите вход в «Настройках»."),
+                    AppError.Network("Telegram не авторизован (${_status.value.step.labelRu}). Заверши вход в «Настройках»."),
                 )
             }
 
@@ -425,7 +425,7 @@ class TelegramTdLibRepository(
 
             if (resolvedFolder == null) {
                 val hint = if (folders.isEmpty()) {
-                    "Список папок Telegram пока пуст — нажмите «Обновить папки» в Настройках."
+                    "Список папок Telegram пока пуст — нажми «Обновить папки» в Настройках."
                 } else {
                     "Папка «${cfg.selectedFolderTitle}» не найдена. Доступные папки: ${folders.joinToString { it.title }}"
                 }
@@ -605,7 +605,7 @@ class TelegramTdLibRepository(
                 when (targetId) {
                     TelegramConfig.GENERAL_BINDING -> key to "ПРИВЯЗАН К: Общее"
                     else -> subjectsById[targetId]?.let { subj ->
-                        key to "ПРИВЯЗАН К ПРЕДМЕТУ: subjectId=${subj.id} «${subj.name}»"
+                        key to "ПРИВЯЗАН К КУРСУ: subjectId=${subj.id} «${subj.name}»"
                     }
                 }
             }.toMap()
@@ -726,8 +726,9 @@ class TelegramTdLibRepository(
             client?.let { failed -> runCatching { failed.close() } }
             client = null
             logger.error("Telegram", "Не удалось запустить TDLib: ${ex.message}")
-            _status.value = TelegramStatus(step = TelegramAuthStep.ERROR, message = ex.message ?: "Ошибка TDLib")
-            AppResult.Failure(AppError.Network("Ошибка запуска Telegram-клиента: ${ex.message}"))
+            val friendly = io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось запустить клиент Telegram")
+            _status.value = TelegramStatus(step = TelegramAuthStep.ERROR, message = friendly)
+            AppResult.Failure(AppError.Network(friendly))
         }
     }
 
@@ -772,7 +773,7 @@ class TelegramTdLibRepository(
                     it.copy(
                         step = TelegramAuthStep.WAIT_QR,
                         qrLink = state.link,
-                        message = "Откройте Telegram на телефоне → Настройки → Устройства → Подключить устройство",
+                        message = "Открой Telegram на телефоне → Настройки → Устройства → Подключить устройство",
                     )
                 }
             }
@@ -780,21 +781,21 @@ class TelegramTdLibRepository(
                 val info = state.codeInfo
                 val deliveryMsg = when (val t = info.type) {
                     is AuthenticationCodeTypeTelegramMessage ->
-                        "Код (${t.length} цифр) отправлен в служебный чат «Telegram» в приложении на другом устройстве (НЕ по SMS!). Если не приходит — нажмите «Войти по QR-коду»."
+                        "Код (${t.length} цифр) отправлен в служебный чат «Telegram» в приложении на другом устройстве (НЕ по SMS!). Если не приходит — нажми «Войти по QR-коду»."
                     is AuthenticationCodeTypeSms ->
                         "Код (${t.length} цифр) отправлен по SMS."
                     is AuthenticationCodeTypeCall ->
-                        "Ожидайте голосовой звонок с кодом (${t.length} цифр)."
+                        "Жди голосовой звонок с кодом (${t.length} цифр)."
                     is AuthenticationCodeTypeFlashCall ->
-                        "Ожидайте звонок-сброс с кодом."
+                        "Жди звонок-сброс с кодом."
                     is AuthenticationCodeTypeMissedCall ->
-                        "Ожидайте пропущенный звонок (${t.length} последних цифр номера)."
+                        "Жди пропущенный звонок (${t.length} последних цифр номера)."
                     is AuthenticationCodeTypeFragment ->
                         "Код отправлен через Fragment (${t.url})."
                     is AuthenticationCodeTypeFirebaseAndroid ->
-                        "Telegram запросил Firebase-проверку (недоступна для сторонних клиентов). Используйте «Войти по QR-коду»!"
+                        "Telegram запросил Firebase-проверку (недоступна для сторонних клиентов). Используй «Войти по QR-коду»!"
                     else ->
-                        "Код запрошен (${t::class.simpleName}). Если не приходит — используйте «Войти по QR-коду»."
+                        "Код запрошен (${t::class.simpleName}). Если не приходит — используй «Войти по QR-коду»."
                 }
                 logger.info("Telegram", "WaitCode: type=${info.type::class.simpleName}, next=${info.nextType?.let { it::class.simpleName }}, timeout=${info.timeout}")
                 _status.update { it.copy(step = TelegramAuthStep.WAIT_CODE, message = deliveryMsg, qrLink = "") }
@@ -806,7 +807,7 @@ class TelegramTdLibRepository(
                 _status.update {
                     it.copy(
                         step = TelegramAuthStep.WAIT_PHONE,
-                        message = "Telegram запросил подтверждение почты для входа по номеру. Нажмите «Войти по QR-коду» — это обойдёт проверку!",
+                        message = "Telegram запросил подтверждение почты для входа по номеру. Нажми «Войти по QR-коду» — это обойдёт проверку!",
                     )
                 }
             }

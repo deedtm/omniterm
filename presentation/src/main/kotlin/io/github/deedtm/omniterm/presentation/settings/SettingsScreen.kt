@@ -1,50 +1,37 @@
 package io.github.deedtm.omniterm.presentation.settings
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -56,53 +43,115 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.deedtm.omniterm.core.result.AppResult
-import io.github.deedtm.omniterm.designsystem.components.ExpressiveExpandableSectionCard
 import io.github.deedtm.omniterm.domain.model.DiagnosticLevel
-import io.github.deedtm.omniterm.domain.model.LlmAvailability
 import io.github.deedtm.omniterm.domain.model.ProviderBalanceState
 import io.github.deedtm.omniterm.domain.model.ProviderType
 import io.github.deedtm.omniterm.presentation.components.CalculationsReportDialog
 import io.github.deedtm.omniterm.presentation.components.OmniDatePickerDialog
-import io.github.deedtm.omniterm.presentation.components.formatEpochDayWithCountdown
+import io.github.deedtm.omniterm.presentation.components.SettingsDivider
+import io.github.deedtm.omniterm.presentation.components.SettingsGroupCard
+import io.github.deedtm.omniterm.presentation.components.SettingsNavRow
+import io.github.deedtm.omniterm.presentation.components.SettingsSectionLabel
+import io.github.deedtm.omniterm.presentation.components.formatEpochDayRu
+import io.github.deedtm.omniterm.presentation.debug.DebugUiPreviewBridge
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
-import java.time.LocalDate
-import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class SettingsSubPage {
+    HUB,
+    PROFILE,
+    AI,
+    TELEGRAM,
+    TELEGRAM_BINDINGS,
+    NOTIFICATIONS,
+    DATA,
+    LOGS,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = koinViewModel(),
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val rawState by viewModel.uiState.collectAsStateWithLifecycle()
+    val debugOverrides by DebugUiPreviewBridge.overrides.collectAsStateWithLifecycle()
+    val dbgSet = debugOverrides?.settingsPreview
+    val state = if (dbgSet == null) {
+        rawState
+    } else {
+        val effProvider = dbgSet.activeProvider ?: rawState.config.activeProvider
+        val effConfig = rawState.config.copy(
+            activeProvider = effProvider,
+            notificationsEnabled = dbgSet.notificationsEnabled ?: rawState.config.notificationsEnabled,
+        )
+        val effTgConfig = rawState.telegramConfig.copy(
+            selectedFolderId = dbgSet.telegramFolderId ?: rawState.telegramConfig.selectedFolderId,
+            selectedFolderTitle = dbgSet.telegramFolderTitle ?: rawState.telegramConfig.selectedFolderTitle,
+            chatSubjectBindings = dbgSet.telegramChatBindings ?: rawState.telegramConfig.chatSubjectBindings,
+            cachedStreams = dbgSet.telegramCachedStreams ?: rawState.telegramConfig.cachedStreams,
+        )
+        val effBalances = if (dbgSet.balanceState != null) {
+            rawState.balanceByProvider + (effProvider to dbgSet.balanceState)
+        } else {
+            rawState.balanceByProvider
+        }
+        val effMasked = when {
+            dbgSet.forceMissingKey == true -> rawState.maskedKeys - effProvider
+            dbgSet.maskedKey != null -> rawState.maskedKeys + (effProvider to dbgSet.maskedKey)
+            else -> rawState.maskedKeys
+        }
+        rawState.copy(
+            config = effConfig,
+            aiCoreStatus = dbgSet.aiCoreStatus ?: rawState.aiCoreStatus,
+            aiCoreDownloadBytes = dbgSet.aiCoreDownloadBytes ?: rawState.aiCoreDownloadBytes,
+            pingStatus = dbgSet.pingStatus ?: rawState.pingStatus,
+            balanceByProvider = effBalances,
+            maskedKeys = effMasked,
+            fetchedModels = dbgSet.fetchedModels ?: rawState.fetchedModels,
+            telegramStatus = dbgSet.telegramStatus ?: rawState.telegramStatus,
+            telegramConfig = effTgConfig,
+            isTelegramBusy = dbgSet.isTelegramBusy ?: rawState.isTelegramBusy,
+            latestUpdateInfo = dbgSet.latestUpdateInfo ?: rawState.latestUpdateInfo,
+            diagnosticLogs = if (dbgSet.emptyDiagnosticLogs == true) emptyList() else rawState.diagnosticLogs,
+        )
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var showLogsDialog by remember { mutableStateOf(false) }
-    var showReportDialog by remember { mutableStateOf(false) }
-    var showStreamBindingsDialog by remember { mutableStateOf(false) }
-    var expandProfile by remember { mutableStateOf(false) }
-    var expandAi by remember { mutableStateOf(false) }
-    var expandTelegram by remember { mutableStateOf(false) }
-    var expandNotifications by remember { mutableStateOf(false) }
-    var showAdvancedSection by remember { mutableStateOf(false) }
 
-    var hasNotifPerm by remember {
+    val debugInitialPage = remember(dbgSet) {
+        when {
+            dbgSet?.openLogsDialog == true -> SettingsSubPage.LOGS
+            dbgSet?.openTelegramBindingsDialog == true -> SettingsSubPage.TELEGRAM_BINDINGS
+            dbgSet?.expandProfile == true -> SettingsSubPage.PROFILE
+            dbgSet?.expandAi == true -> SettingsSubPage.AI
+            dbgSet?.expandTelegram == true -> SettingsSubPage.TELEGRAM
+            dbgSet?.expandNotifications == true -> SettingsSubPage.NOTIFICATIONS
+            dbgSet?.expandDiagnostics == true -> SettingsSubPage.DATA
+            else -> SettingsSubPage.HUB
+        }
+    }
+    var currentPage by remember(debugInitialPage) { mutableStateOf(debugInitialPage) }
+    var showReportDialog by remember(dbgSet?.openReportDialog) { mutableStateOf(dbgSet?.openReportDialog ?: false) }
+    var showUpdateDialog by remember(dbgSet?.openUpdateDialog) { mutableStateOf(dbgSet?.openUpdateDialog ?: false) }
+    var showTermDatePicker by remember { mutableStateOf(false) }
+
+    var hasNotifPerm by remember(dbgSet?.hasNotificationPermission) {
         mutableStateOf(
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                androidx.core.content.ContextCompat.checkSelfPermission(
+            dbgSet?.hasNotificationPermission ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
                     context,
-                    android.Manifest.permission.POST_NOTIFICATIONS,
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
             } else {
                 true
             },
@@ -114,7 +163,7 @@ fun SettingsScreen(
     ) { granted ->
         hasNotifPerm = granted
         if (!granted) {
-            scope.launch { snackbar.showSnackbar("Разрешите уведомления в настройках Android") }
+            scope.launch { snackbar.showSnackbar("Разреши уведомления в настройках Android") }
         }
     }
 
@@ -166,10 +215,7 @@ fun SettingsScreen(
     var fullName by remember(state.profile.fullName) { mutableStateOf(state.profile.fullName) }
     var groupCode by remember(state.profile.groupCode) { mutableStateOf(state.profile.groupCode) }
     var globalNotes by remember(state.profile.globalStudyNotes) { mutableStateOf(state.profile.globalStudyNotes) }
-    var termEndEpochDay by remember(state.profile.termEndEpochDay) {
-        mutableStateOf(state.profile.termEndEpochDay)
-    }
-    var showTermDatePicker by remember { mutableStateOf(false) }
+    var termEndEpochDay by remember(state.profile.termEndEpochDay) { mutableStateOf(state.profile.termEndEpochDay) }
     var anonymizeCloud by remember(state.profile.anonymizeCloudPrompts) { mutableStateOf(state.profile.anonymizeCloudPrompts) }
 
     val activeProvider = state.config.activeProvider
@@ -179,40 +225,41 @@ fun SettingsScreen(
         mutableStateOf(state.config.activeModel())
     }
 
-    // Auto-save profile fields seamlessly (no manual Save button needed)
+    fun persistProfile(termDay: Long? = termEndEpochDay, silent: Boolean = true) {
+        viewModel.saveProfile(
+            state.profile.copy(
+                fullName = fullName.trim(),
+                groupCode = groupCode.trim(),
+                termEndEpochDay = termDay,
+                globalStudyNotes = globalNotes,
+                anonymizeCloudPrompts = anonymizeCloud,
+                onboardingCompleted = true,
+            ),
+            silent = silent,
+        )
+    }
+
+    // Seamless auto-save for profile edits
     LaunchedEffect(fullName, groupCode, termEndEpochDay, globalNotes, anonymizeCloud) {
-        val trimmedName = fullName.trim()
-        val trimmedGroup = groupCode.trim()
-        val changed = trimmedName != state.profile.fullName ||
-            trimmedGroup != state.profile.groupCode ||
+        val changed = fullName.trim() != state.profile.fullName ||
+            groupCode.trim() != state.profile.groupCode ||
             termEndEpochDay != state.profile.termEndEpochDay ||
             globalNotes != state.profile.globalStudyNotes ||
             anonymizeCloud != state.profile.anonymizeCloudPrompts
         if (changed) {
-            kotlinx.coroutines.delay(450L)
-            viewModel.saveProfile(
-                state.profile.copy(
-                    fullName = trimmedName,
-                    groupCode = trimmedGroup,
-                    termEndEpochDay = termEndEpochDay,
-                    globalStudyNotes = globalNotes,
-                    anonymizeCloudPrompts = anonymizeCloud,
-                    onboardingCompleted = true,
-                ),
-                silent = true,
-            )
+            delay(450L)
+            persistProfile(silent = true)
         }
     }
 
-    // Auto-save model & custom base URL
+    // Seamless auto-save for model & custom base URL
     LaunchedEffect(activeProvider, modelInput, customBaseUrl) {
         val trimmedModel = modelInput.trim()
         val trimmedUrl = customBaseUrl.trim()
-        val currentModel = state.config.activeModel()
-        val modelChanged = trimmedModel.isNotEmpty() && trimmedModel != currentModel
+        val modelChanged = trimmedModel.isNotEmpty() && trimmedModel != state.config.activeModel()
         val urlChanged = activeProvider == ProviderType.CUSTOM_OPENAI && trimmedUrl != state.config.customBaseUrl
         if (modelChanged || urlChanged) {
-            kotlinx.coroutines.delay(450L)
+            delay(450L)
             val updatedModels = state.config.selectedModelByProvider.toMutableMap()
             if (trimmedModel.isNotEmpty()) updatedModels[activeProvider] = trimmedModel
             viewModel.saveConfig(
@@ -224,610 +271,354 @@ fun SettingsScreen(
         }
     }
 
-    // Auto-save API key once pasted/entered (debounced 700ms so partial typing doesn't flush early)
-    LaunchedEffect(activeProvider, apiKeyInput) {
-        val trimmed = apiKeyInput.trim()
-        if (!activeProvider.isLocal && trimmed.length >= 10) {
-            kotlinx.coroutines.delay(700L)
-            viewModel.saveApiKey(activeProvider, trimmed, silent = false)
-            apiKeyInput = ""
-        }
-    }
-
     LaunchedEffect(activeProvider, state.config.customBaseUrl, state.maskedKeys[activeProvider]) {
-        if (!activeProvider.isLocal) {
+        if (!activeProvider.isLocal && !state.maskedKeys[activeProvider].isNullOrBlank()) {
             viewModel.refreshBalance(activeProvider)
         }
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                title = { Text("Настройки", style = MaterialTheme.typography.headlineMedium) },
-            )
-        },
-    ) { padding ->
-        val profileSummary = listOfNotNull(
-            state.profile.fullName.takeIf { it.isNotBlank() },
-            state.profile.groupCode.takeIf { it.isNotBlank() },
-            state.profile.termEndEpochDay?.let { formatEpochDayWithCountdown(it) },
-        ).joinToString(" · ").ifBlank { "ФИО, группа и дата конца семестра" }
-
-        val activeBalance = state.balanceByProvider[activeProvider] as? ProviderBalanceState.Available
-        val aiSummary = "${activeProvider.displayName} · ${state.config.activeModel()}"
-        val tgFolder = state.telegramConfig.selectedFolderTitle.takeIf { it.isNotBlank() }
-        val tgSummary = when {
-            tgFolder != null -> "Папка «$tgFolder» · ${state.telegramStatus.step.labelRu}"
-            else -> state.telegramStatus.step.labelRu
+    val navigateBack: () -> Unit = {
+        currentPage = when (currentPage) {
+            SettingsSubPage.TELEGRAM_BINDINGS -> SettingsSubPage.TELEGRAM
+            SettingsSubPage.LOGS -> SettingsSubPage.DATA
+            else -> SettingsSubPage.HUB
         }
-        val notifSummary = if (state.config.notificationsEnabled) {
-            "Напоминания о тестах и дайджест включены"
-        } else {
-            "Выключены"
-        }
-        val lastErr = state.diagnosticLogs.firstOrNull { it.level == DiagnosticLevel.ERROR }
-        val diagSummary = lastErr?.let { "Ошибка: ${it.message}" }
-            ?: "Логи (${state.diagnosticLogs.size}), токены и бэкапы"
+    }
+    BackHandler(enabled = currentPage != SettingsSubPage.HUB, onBack = navigateBack)
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "sec_profile") {
-                ExpressiveExpandableSectionCard(
-                    title = "Профиль",
-                    subtitle = profileSummary,
-                    icon = Icons.Outlined.Person,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    expanded = expandProfile,
-                    onToggle = { expandProfile = !expandProfile },
-                ) {
-                    OutlinedTextField(
-                        value = fullName,
-                        onValueChange = { fullName = it },
-                        label = { Text("ФИО в таблицах") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = groupCode,
-                        onValueChange = { groupCode = it },
-                        label = { Text("Группа") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = { showTermDatePicker = true },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.Event, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = termEndEpochDay?.let { end ->
-                                    if (java.time.LocalDate.now().toEpochDay() > end) {
-                                        "Сессия (с ${io.github.deedtm.omniterm.core.time.DateTimeUtils.formatRuDate(end)})"
-                                    } else {
-                                        "Учёба до ${formatEpochDayWithCountdown(end)}"
-                                    }
-                                } ?: "Конец семестра (начало сессии)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (termEndEpochDay != null) {
-                            IconButton(onClick = { termEndEpochDay = null }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Сбросить")
-                            }
-                        }
-                    }
-                    Text(
-                        text = "После этой даты еженедельные окна сдачи скрываются",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = globalNotes,
-                        onValueChange = { globalNotes = it },
-                        label = { Text("Общие цели и заметки") },
-                        minLines = 2,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Скрывать ФИО во внешних API", modifier = Modifier.weight(1f))
-                        Switch(checked = anonymizeCloud, onCheckedChange = { anonymizeCloud = it })
-                    }
-                    Text(
-                        text = "Все поля сохраняются автоматически",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+    when (currentPage) {
+        SettingsSubPage.HUB -> {
+            val profileSummary = listOfNotNull(
+                state.profile.fullName.takeIf { it.isNotBlank() },
+                state.profile.groupCode.takeIf { it.isNotBlank() },
+                state.profile.termEndEpochDay?.let { "до ${formatEpochDayRu(it)}" },
+            ).joinToString(" · ").ifBlank { "ФИО, группа и конец семестра" }
+
+            val activeBalance = state.balanceByProvider[activeProvider] as? ProviderBalanceState.Available
+            val aiSummary = "${activeProvider.displayName} · ${state.config.activeModel()}"
+            val tgFolder = state.telegramConfig.selectedFolderTitle.takeIf { it.isNotBlank() }
+            val tgSummary = if (tgFolder != null) {
+                "Папка «$tgFolder» · ${state.telegramStatus.step.labelRu}"
+            } else {
+                state.telegramStatus.step.labelRu
+            }
+            val errCount = state.diagnosticLogs.count { it.level == DiagnosticLevel.ERROR }
+            val diagSummary = when {
+                errCount > 0 -> "Ошибок в журнале: $errCount"
+                state.config.autoBackgroundSheetSync -> "Фоновый синк · логов: ${state.diagnosticLogs.size}"
+                else -> "Бэкапы и журнал (${state.diagnosticLogs.size})"
+            }
+            val upd = state.latestUpdateInfo
+            val curVer = state.appVersionName.ifBlank { "0.8.0-delta" }
+            val updSummary = when {
+                upd == null -> "v$curVer · проверить"
+                upd.isUpdateAvailable -> "Доступно обновление (сейчас v$curVer)"
+                else -> "v$curVer · актуальная"
             }
 
-            item(key = "sec_ai") {
-                ExpressiveExpandableSectionCard(
-                    title = "ИИ и автоматизация",
-                    subtitle = aiSummary,
-                    badgeText = activeBalance?.formattedBalance,
-                    icon = Icons.Outlined.AutoAwesome,
-                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    iconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    expanded = expandAi,
-                    onToggle = { expandAi = !expandAi },
-                ) {
-                    Text(
-                        text = "Одна модель для всего: текст, фото, голос, таблицы и Telegram.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = { SnackbarHost(snackbar) },
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                        ),
+                        title = { Text("Настройки", style = MaterialTheme.typography.headlineMedium) },
                     )
-                    val aiCoreUnavailable = state.aiCoreStatus is LlmAvailability.Unavailable
-                    val providerLabels = buildList {
-                        if (!aiCoreUnavailable || activeProvider == ProviderType.AICORE_LOCAL) {
-                            add(ProviderType.AICORE_LOCAL to "AICore")
-                        }
-                        add(ProviderType.DEEPSEEK to "DeepSeek")
-                        add(ProviderType.CUSTOM_OPENAI to "Custom")
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        providerLabels.forEach { (p, label) ->
-                            FilterChip(
-                                selected = activeProvider == p,
-                                shape = CircleShape,
-                                onClick = {
-                                    viewModel.saveConfig(state.config.copy(activeProvider = p))
-                                },
-                                label = { Text(label, maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-                    if (aiCoreUnavailable && activeProvider != ProviderType.AICORE_LOCAL) {
-                        Text(
-                            text = "Локальный Pixel AICore недоступен на этом устройстве",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    if (activeProvider == ProviderType.AICORE_LOCAL) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Pixel AICore (Gemini Nano)", style = MaterialTheme.typography.titleSmall)
-                                val statusText = when (val s = state.aiCoreStatus) {
-                                    LlmAvailability.Available -> "Готово локально"
-                                    LlmAvailability.NeedsDownload -> "Требуется загрузка модели"
-                                    LlmAvailability.Downloading -> "Идёт загрузка..."
-                                    LlmAvailability.MissingApiKey -> ""
-                                    is LlmAvailability.Unavailable -> s.reason
-                                }
-                                Text(statusText, style = MaterialTheme.typography.bodySmall)
-                                state.pingStatus?.let { ping ->
-                                    Text(
-                                        text = ping,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (ping.startsWith("Ошибка")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                if (state.aiCoreDownloadBytes != null) {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                    Text("${(state.aiCoreDownloadBytes ?: 0L) / (1024 * 1024)} МБ")
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(
-                                        onClick = viewModel::runAiCorePing,
-                                        enabled = !state.isPingingAiCore && !state.isAiBusy,
-                                        shape = CircleShape,
-                                    ) {
-                                        if (state.isPingingAiCore) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        } else {
-                                            Text("Тест", maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                    OutlinedButton(onClick = viewModel::refreshAiCore, shape = CircleShape) {
-                                        Text("Статус", maxLines = 1, softWrap = false)
-                                    }
-                                    if (state.aiCoreStatus is LlmAvailability.NeedsDownload && state.aiCoreDownloadBytes == null) {
-                                        Button(onClick = viewModel::downloadAiCore, shape = CircleShape) {
-                                            Text("Скачать", maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        AccountBalanceCard(
-                            balanceState = state.balanceByProvider[activeProvider] ?: ProviderBalanceState.Idle,
-                            onRefresh = { viewModel.refreshBalance(activeProvider) },
-                        )
-
-                        if (activeProvider == ProviderType.CUSTOM_OPENAI) {
-                            OutlinedTextField(
-                                value = customBaseUrl,
-                                onValueChange = { customBaseUrl = it },
-                                label = { Text("Base URL (/v1)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-
-                        val masked = state.maskedKeys[activeProvider].orEmpty()
-                        OutlinedTextField(
-                            value = apiKeyInput,
-                            onValueChange = { apiKeyInput = it },
-                            label = { Text(if (masked.isNotBlank()) "Ключ ($masked)" else "API-ключ (сохранится сам)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        FilledTonalButton(
-                            shape = CircleShape,
-                            onClick = { viewModel.fetchModels(activeProvider) },
-                            enabled = !state.isFetchingModels,
-                        ) {
-                            if (state.isFetchingModels) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("Загрузить список моделей", maxLines = 1, softWrap = false)
-                            }
-                        }
-
-                        val availableModels = (state.fetchedModels + activeProvider.defaultModels).distinct()
-                        if (availableModels.isNotEmpty()) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                availableModels.take(10).forEach { m ->
-                                    FilterChip(
-                                        selected = modelInput == m,
-                                        shape = CircleShape,
-                                        onClick = {
-                                            modelInput = m
-                                            val updated = state.config.selectedModelByProvider.toMutableMap()
-                                            updated[activeProvider] = m
-                                            viewModel.saveConfig(state.config.copy(selectedModelByProvider = updated))
-                                        },
-                                        label = { Text(m, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                    )
-                                }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = modelInput,
-                            onValueChange = { modelInput = it },
-                            label = { Text("Модель (сохраняется автоматически)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Автоприменение обновлений ИИ")
-                            Text(
-                                text = "Вбросы и новости из ТГ применяются сразу",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = state.telegramConfig.autoApplyUpdates,
-                            onCheckedChange = viewModel::setTelegramAutoApply,
-                        )
-                    }
-                }
-            }
-
-            item(key = "sec_telegram") {
-                ExpressiveExpandableSectionCard(
-                    title = "Telegram-папка",
-                    subtitle = tgSummary,
-                    badgeText = tgFolder,
-                    icon = Icons.Outlined.Forum,
-                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    expanded = expandTelegram,
-                    onToggle = { expandTelegram = !expandTelegram },
+                },
+            ) { padding ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TelegramIntegrationCard(
-                        state = state,
-                        onConnect = viewModel::connectTelegram,
-                        onSubmitPhone = viewModel::submitTelegramPhone,
-                        onRequestQr = viewModel::requestTelegramQrLogin,
-                        onResendCode = viewModel::resendTelegramCode,
-                        onSubmitCode = viewModel::submitTelegramCode,
-                        onSubmitPassword = viewModel::submitTelegramPassword,
-                        onSelectFolder = viewModel::selectTelegramFolder,
-                        onUpdateLookbackDays = viewModel::updateTelegramLookbackDays,
-                        onRefreshFolders = viewModel::refreshTelegramFolders,
-                        onOpenStreamBindings = {
-                            if (state.telegramStatus.streams.isEmpty() && state.telegramConfig.cachedStreams.isEmpty()) {
-                                viewModel.refreshTelegramStreams()
-                            }
-                            showStreamBindingsDialog = true
-                        },
-                        onAutoBindStreams = viewModel::autoBindTelegramStreams,
-                        onSyncNow = { viewModel.syncTelegramNow(resetWatermarks = false) },
-                        onRescanLookback = { viewModel.syncTelegramNow(resetWatermarks = true) },
-                        onDisconnect = viewModel::disconnectTelegram,
-                        onNotify = viewModel::notifyMessage,
-                    )
-                }
-            }
-
-            item(key = "sec_notifications") {
-                ExpressiveExpandableSectionCard(
-                    title = "Уведомления",
-                    subtitle = if (!hasNotifPerm) "Нет системного разрешения Android" else notifSummary,
-                    badgeText = when {
-                        !hasNotifPerm -> "Нет доступа"
-                        state.config.notificationsEnabled -> "Вкл"
-                        else -> "Выкл"
-                    },
-                    icon = Icons.Outlined.Notifications,
-                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    iconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    expanded = expandNotifications,
-                    onToggle = { expandNotifications = !expandNotifications },
-                ) {
-                    if (!hasNotifPerm && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    notificationPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Разрешить уведомления", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                },
-                                shape = CircleShape,
-                            ) {
-                                Text("Android", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Умные напоминания и дайджест", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "«Скоро тест — готовься!», «Сдал ДЗ? Сделай вброс!» и новости ТГ",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = state.config.notificationsEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                    notificationPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                                viewModel.saveConfig(state.config.copy(notificationsEnabled = enabled))
-                            },
-                        )
-                    }
-                    if (state.config.notificationsEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Напоминания о тестах и сдачах", modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = state.config.deadlineRemindersEnabled,
-                                onCheckedChange = {
-                                    viewModel.saveConfig(state.config.copy(deadlineRemindersEnabled = it))
-                                },
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Тихий дайджест новостей из ТГ", modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = state.config.telegramDigestNotificationsEnabled,
-                                onCheckedChange = {
-                                    viewModel.saveConfig(state.config.copy(telegramDigestNotificationsEnabled = it))
-                                },
+                    item(key = "hub_profile") {
+                        SettingsGroupCard {
+                            SettingsNavRow(
+                                title = "Профиль и семестр",
+                                subtitle = profileSummary,
+                                icon = Icons.Outlined.Person,
+                                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                iconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                onClick = { currentPage = SettingsSubPage.PROFILE },
                             )
                         }
                     }
-                }
-            }
 
-            item(key = "sec_diagnostics") {
-                ExpressiveExpandableSectionCard(
-                    title = "Диагностика и бэкапы",
-                    subtitle = diagSummary,
-                    icon = Icons.Outlined.Tune,
-                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    expanded = showAdvancedSection,
-                    onToggle = { showAdvancedSection = !showAdvancedSection },
-                ) {
-                    val totalPrompt = state.tokenUsage.sumOf { it.promptTokens }
-                    val totalOut = state.tokenUsage.sumOf { it.completionTokens }
-                    val totalUsd = state.tokenUsage.sumOf { it.estimatedCostUsd }
-                    Text(
-                        text = "Запросов ИИ: ${state.tokenUsage.size} · ${totalPrompt + totalOut} ток. · ${String.format(Locale.US, "$%.4f", totalUsd)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Фоновый синк таблиц и ТГ", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = state.config.autoBackgroundSheetSync,
-                            onCheckedChange = {
-                                viewModel.saveConfig(state.config.copy(autoBackgroundSheetSync = it))
-                            },
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Только по Wi-Fi", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = state.config.syncOnlyOnWifi,
-                            onCheckedChange = {
-                                viewModel.saveConfig(state.config.copy(syncOnlyOnWifi = it))
-                            },
-                        )
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilledTonalButton(onClick = { showLogsDialog = true }, shape = CircleShape) {
-                            Text("Логи", maxLines = 1, softWrap = false)
-                        }
-                        if (state.diagnosticLogs.isNotEmpty()) {
-                            OutlinedButton(onClick = viewModel::clearLogs, shape = CircleShape) {
-                                Text("Очистить логи", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        FilledTonalButton(onClick = { showReportDialog = true }, shape = CircleShape) {
-                            Text("Отчёт", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = { exportJsonLauncher.launch("omniterm-backup.json") }, shape = CircleShape) {
-                            Text("JSON", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = { exportMdLauncher.launch("omniterm-report.md") }, shape = CircleShape) {
-                            Text("Markdown", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = { importJsonLauncher.launch(arrayOf("application/json")) }, shape = CircleShape) {
-                            Text("Импорт", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-
-            item(key = "sec_app_update") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "OmniTerm v${state.appVersionName.ifBlank { "0.5.0" }}",
-                                    style = MaterialTheme.typography.titleMedium,
+                    item(key = "hub_integrations") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel("Интеграции и ИИ")
+                            SettingsGroupCard {
+                                SettingsNavRow(
+                                    title = "ИИ и модель",
+                                    subtitle = aiSummary,
+                                    badgeText = activeBalance?.formattedBalance,
+                                    icon = Icons.Outlined.AutoAwesome,
+                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    onClick = { currentPage = SettingsSubPage.AI },
                                 )
-                                val upd = state.latestUpdateInfo
-                                val sub = when {
-                                    upd == null -> "GitHub Releases · deedtm/omniterm"
-                                    upd.isUpdateAvailable -> "Доступна версия v${upd.latestVersion}"
-                                    else -> "Установлена последняя версия"
-                                }
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (upd?.isUpdateAvailable == true) {
-                                        MaterialTheme.colorScheme.primary
+                                SettingsDivider(startIndent = 66.dp)
+                                SettingsNavRow(
+                                    title = "Telegram",
+                                    subtitle = tgSummary,
+                                    icon = Icons.Outlined.Forum,
+                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    iconContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    onClick = { currentPage = SettingsSubPage.TELEGRAM },
+                                )
+                                SettingsDivider(startIndent = 66.dp)
+                                SettingsNavRow(
+                                    title = "Уведомления",
+                                    subtitle = if (!hasNotifPerm) "Нужно разрешение системы" else "Дедлайны и тихий дайджест",
+                                    badgeText = when {
+                                        !hasNotifPerm -> "Нет доступа"
+                                        state.config.notificationsEnabled -> "Вкл"
+                                        else -> "Выкл"
+                                    },
+                                    badgeIsWarning = !hasNotifPerm,
+                                    icon = Icons.Outlined.Notifications,
+                                    iconContainerColor = if (!hasNotifPerm) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    iconContentColor = if (!hasNotifPerm) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    onClick = { currentPage = SettingsSubPage.NOTIFICATIONS },
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "hub_system") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel("Данные и система")
+                            SettingsGroupCard {
+                                SettingsNavRow(
+                                    title = "Данные и диагностика",
+                                    subtitle = diagSummary,
+                                    subtitleColor = if (errCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    icon = Icons.Outlined.Tune,
+                                    iconContainerColor = if (errCount > 0) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    iconContentColor = if (errCount > 0) {
+                                        MaterialTheme.colorScheme.onErrorContainer
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
+                                    onClick = { currentPage = SettingsSubPage.DATA },
                                 )
-                            }
-                            FilledTonalButton(
-                                onClick = viewModel::checkForAppUpdate,
-                                enabled = !state.isCheckingUpdate,
-                                shape = CircleShape,
-                            ) {
-                                if (state.isCheckingUpdate) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Text("Обновления", maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                        val upd = state.latestUpdateInfo
-                        if (upd != null && upd.isUpdateAvailable) {
-                            if (upd.releaseNotes.isNotBlank()) {
-                                Text(
-                                    text = upd.releaseNotes.take(260),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
+                                SettingsDivider(startIndent = 66.dp)
+                                SettingsNavRow(
+                                    title = "Обновления",
+                                    subtitle = updSummary,
+                                    badgeText = if (upd?.isUpdateAvailable == true) "v${upd.latestVersion}" else null,
+                                    icon = Icons.Outlined.SystemUpdate,
+                                    iconContainerColor = if (upd?.isUpdateAvailable == true) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    iconContentColor = if (upd?.isUpdateAvailable == true) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    trailing = if (state.isCheckingUpdate) {
+                                        {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .padding(end = 4.dp)
+                                                    .size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        if (upd?.isUpdateAvailable == true) {
+                                            showUpdateDialog = true
+                                        } else {
+                                            viewModel.checkForAppUpdate()
+                                        }
+                                    },
                                 )
-                            }
-                            Button(
-                                onClick = {
-                                    val targetUrl = upd.apkDownloadUrl ?: upd.releasePageUrl
-                                    val intent = android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(targetUrl),
-                                    )
-                                    runCatching { context.startActivity(intent) }
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                val abiTag = upd.matchedAbi?.let { " ($it)" }.orEmpty()
-                                Text("Скачать v${upd.latestVersion}$abiTag", maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
             }
+        }
+
+        SettingsSubPage.PROFILE -> {
+            SettingsProfileSubScreen(
+                fullName = fullName,
+                groupCode = groupCode,
+                globalNotes = globalNotes,
+                termEndEpochDay = termEndEpochDay,
+                anonymizeCloud = anonymizeCloud,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onFullNameChange = { fullName = it },
+                onGroupCodeChange = { groupCode = it },
+                onGlobalNotesChange = { globalNotes = it },
+                onPickTermEnd = { showTermDatePicker = true },
+                onClearTermEnd = {
+                    termEndEpochDay = null
+                    persistProfile(termDay = null, silent = false)
+                },
+                onAnonymizeChange = { anonymizeCloud = it },
+            )
+        }
+
+        SettingsSubPage.AI -> {
+            SettingsAiSubScreen(
+                state = state,
+                apiKeyInput = apiKeyInput,
+                customBaseUrl = customBaseUrl,
+                modelInput = modelInput,
+                initialOpenModelPicker = dbgSet?.openModelPickerSheet == true,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onSelectProvider = { p ->
+                    viewModel.saveConfig(state.config.copy(activeProvider = p))
+                },
+                onApiKeyChange = { apiKeyInput = it },
+                onCommitApiKey = {
+                    val trimmed = apiKeyInput.trim()
+                    if (trimmed.isNotEmpty()) {
+                        viewModel.saveApiKey(activeProvider, trimmed, silent = false)
+                        apiKeyInput = ""
+                    }
+                },
+                onCustomBaseUrlChange = { customBaseUrl = it },
+                onModelChange = { m ->
+                    modelInput = m
+                    val updated = state.config.selectedModelByProvider.toMutableMap()
+                    updated[activeProvider] = m
+                    viewModel.saveConfig(state.config.copy(selectedModelByProvider = updated))
+                },
+                onFetchModels = viewModel::fetchModels,
+                onRefreshBalance = viewModel::refreshBalance,
+                onPingAiCore = viewModel::runAiCorePing,
+                onRefreshAiCore = viewModel::refreshAiCore,
+                onDownloadAiCore = viewModel::downloadAiCore,
+                onToggleAutoApply = viewModel::setTelegramAutoApply,
+            )
+        }
+
+        SettingsSubPage.TELEGRAM -> {
+            SettingsTelegramSubScreen(
+                state = state,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onConnect = viewModel::connectTelegram,
+                onSubmitPhone = viewModel::submitTelegramPhone,
+                onRequestQr = viewModel::requestTelegramQrLogin,
+                onResendCode = viewModel::resendTelegramCode,
+                onSubmitCode = viewModel::submitTelegramCode,
+                onSubmitPassword = viewModel::submitTelegramPassword,
+                onSelectFolder = viewModel::selectTelegramFolder,
+                onUpdateLookbackDays = viewModel::updateTelegramLookbackDays,
+                onRefreshFolders = viewModel::refreshTelegramFolders,
+                onOpenBindings = {
+                    if (state.telegramStatus.streams.isEmpty() && state.telegramConfig.cachedStreams.isEmpty()) {
+                        viewModel.refreshTelegramStreams()
+                    }
+                    currentPage = SettingsSubPage.TELEGRAM_BINDINGS
+                },
+                onSyncNow = { viewModel.syncTelegramNow(resetWatermarks = false) },
+                onRescanLookback = { viewModel.syncTelegramNow(resetWatermarks = true) },
+                onDisconnect = viewModel::disconnectTelegram,
+                onNotify = viewModel::notifyMessage,
+            )
+        }
+
+        SettingsSubPage.TELEGRAM_BINDINGS -> {
+            val streams = state.telegramStatus.streams.ifEmpty { state.telegramConfig.cachedStreams }
+            SettingsTelegramBindingsSubScreen(
+                streams = streams,
+                subjects = state.subjects,
+                bindings = state.telegramConfig.chatSubjectBindings,
+                isBusy = state.isTelegramBusy,
+                initialEditingStreamKey = dbgSet?.openTelegramStreamPickerKey,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onRefreshStreams = viewModel::refreshTelegramStreams,
+                onAutoBind = viewModel::autoBindTelegramStreams,
+                onBind = viewModel::setTelegramStreamBinding,
+            )
+        }
+
+        SettingsSubPage.NOTIFICATIONS -> {
+            SettingsNotificationsSubScreen(
+                hasNotifPerm = hasNotifPerm,
+                notificationsEnabled = state.config.notificationsEnabled,
+                deadlineRemindersEnabled = state.config.deadlineRemindersEnabled,
+                telegramDigestEnabled = state.config.telegramDigestNotificationsEnabled,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onRequestPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onToggleAll = { enabled ->
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    viewModel.saveConfig(state.config.copy(notificationsEnabled = enabled))
+                },
+                onToggleDeadlines = { enabled ->
+                    viewModel.saveConfig(state.config.copy(deadlineRemindersEnabled = enabled))
+                },
+                onToggleDigest = { enabled ->
+                    viewModel.saveConfig(state.config.copy(telegramDigestNotificationsEnabled = enabled))
+                },
+            )
+        }
+
+        SettingsSubPage.DATA -> {
+            SettingsDataSubScreen(
+                autoBackgroundSync = state.config.autoBackgroundSheetSync,
+                syncOnlyOnWifi = state.config.syncOnlyOnWifi,
+                logsCount = state.diagnosticLogs.size,
+                errorCount = state.diagnosticLogs.count { it.level == DiagnosticLevel.ERROR },
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onToggleBackgroundSync = { enabled ->
+                    viewModel.saveConfig(state.config.copy(autoBackgroundSheetSync = enabled))
+                },
+                onToggleWifiOnly = { enabled ->
+                    viewModel.saveConfig(state.config.copy(syncOnlyOnWifi = enabled))
+                },
+                onOpenReport = { showReportDialog = true },
+                onExportMarkdownBackup = { exportMdLauncher.launch("omniterm-courses.md") },
+                onExportJsonBackup = { exportJsonLauncher.launch("omniterm-backup.json") },
+                onImportJsonBackup = { importJsonLauncher.launch(arrayOf("application/json")) },
+                onOpenLogs = { currentPage = SettingsSubPage.LOGS },
+            )
+        }
+
+        SettingsSubPage.LOGS -> {
+            SettingsLogsSubScreen(
+                logs = state.diagnosticLogs,
+                snackbar = snackbar,
+                onBack = navigateBack,
+                onClear = viewModel::clearLogs,
+                onNotify = viewModel::notifyMessage,
+            )
         }
     }
 
@@ -845,724 +636,59 @@ fun SettingsScreen(
             title = "Конец семестра (начало сессии)",
             onDateSelected = {
                 termEndEpochDay = it
-                viewModel.saveProfile(
-                    state.profile.copy(
-                        fullName = fullName.trim(),
-                        groupCode = groupCode.trim(),
-                        termEndEpochDay = it,
-                        globalStudyNotes = globalNotes.trim(),
-                        anonymizeCloudPrompts = anonymizeCloud,
-                    ),
-                )
+                persistProfile(termDay = it, silent = false)
                 showTermDatePicker = false
             },
             onClear = {
                 termEndEpochDay = null
-                viewModel.saveProfile(
-                    state.profile.copy(
-                        fullName = fullName.trim(),
-                        groupCode = groupCode.trim(),
-                        termEndEpochDay = null,
-                        globalStudyNotes = globalNotes.trim(),
-                        anonymizeCloudPrompts = anonymizeCloud,
-                    ),
-                )
+                persistProfile(termDay = null, silent = false)
                 showTermDatePicker = false
             },
             onDismiss = { showTermDatePicker = false },
         )
     }
 
-    if (showLogsDialog) {
-        DiagnosticLogDialog(
-            logs = state.diagnosticLogs,
-            onClear = viewModel::clearLogs,
-            onDismiss = { showLogsDialog = false },
-        )
-    }
-
-    if (showStreamBindingsDialog) {
-        val streams = state.telegramStatus.streams.ifEmpty { state.telegramConfig.cachedStreams }
-        TelegramStreamBindingsDialog(
-            streams = streams,
-            subjects = state.subjects,
-            bindings = state.telegramConfig.chatSubjectBindings,
-            isBusy = state.isTelegramBusy,
-            onRefreshStreams = viewModel::refreshTelegramStreams,
-            onAutoBind = viewModel::autoBindTelegramStreams,
-            onBind = viewModel::setTelegramStreamBinding,
-            onDismiss = { showStreamBindingsDialog = false },
-        )
-    }
-}
-
-@Composable
-private fun AccountBalanceCard(
-    balanceState: ProviderBalanceState,
-    onRefresh: () -> Unit,
-) {
-    val isLoading = balanceState is ProviderBalanceState.Loading
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Баланс аккаунта",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                when (balanceState) {
-                    ProviderBalanceState.Idle,
-                    ProviderBalanceState.Loading -> Text(
-                        text = if (isLoading) "Обновление..." else "—",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    ProviderBalanceState.MissingKey -> Text(
-                        text = "Укажите API-ключ",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    is ProviderBalanceState.Available -> {
-                        Text(
-                            text = balanceState.formattedBalance,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (balanceState.isLowOrEmpty) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (balanceState.details.isNotBlank()) {
-                            Text(
-                                text = balanceState.details,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    is ProviderBalanceState.Unsupported -> Text(
-                        text = balanceState.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    is ProviderBalanceState.Error -> Text(
-                        text = balanceState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            IconButton(
-                onClick = onRefresh,
-                enabled = !isLoading,
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "Обновить баланс",
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TelegramIntegrationCard(
-    state: SettingsUiState,
-    onConnect: (apiId: String, apiHash: String) -> Unit,
-    onSubmitPhone: (String) -> Unit,
-    onRequestQr: () -> Unit,
-    onResendCode: () -> Unit,
-    onSubmitCode: (String) -> Unit,
-    onSubmitPassword: (String) -> Unit,
-    onSelectFolder: (folderId: Int?, folderTitle: String) -> Unit,
-    onUpdateLookbackDays: (Int) -> Unit,
-    onRefreshFolders: () -> Unit,
-    onOpenStreamBindings: () -> Unit,
-    onAutoBindStreams: () -> Unit,
-    onSyncNow: () -> Unit,
-    onRescanLookback: () -> Unit,
-    onDisconnect: () -> Unit,
-    onNotify: (String) -> Unit,
-) {
-    val tgStatus = state.telegramStatus
-    val tgCfg = state.telegramConfig
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    val context = LocalContext.current
-    var apiIdInput by remember(tgCfg.apiId) { mutableStateOf(if (tgCfg.apiId > 0) tgCfg.apiId.toString() else "") }
-    var apiHashInput by remember { mutableStateOf("") }
-    var phoneInput by remember { mutableStateOf("") }
-    var codeInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var folderNameInput by remember(tgCfg.selectedFolderTitle) { mutableStateOf(tgCfg.selectedFolderTitle) }
-
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = tgStatus.step.labelRu,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (tgStatus.connectionLabel.isNotBlank()) {
-                        Text(
-                            text = "Сеть: ${tgStatus.connectionLabel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "Только чтение: сообщения не отправляются и не помечаются прочитанными. Поддерживаются форумы с топиками.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (state.isTelegramBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                }
-            }
-
-            if (tgStatus.message.isNotBlank()) {
-                Text(
-                    text = tgStatus.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (tgStatus.step == io.github.deedtm.omniterm.domain.model.TelegramAuthStep.ERROR) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
-            }
-
-            when (tgStatus.step) {
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.DISCONNECTED,
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.ERROR,
-                -> {
-                    Text(
-                        text = "Получите API ID и API Hash в разделе API development tools на my.telegram.org.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = apiIdInput,
-                        onValueChange = { apiIdInput = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("API ID (число)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = apiHashInput,
-                        onValueChange = { apiHashInput = it },
-                        label = { Text(if (state.hasTelegramApiHash) "API Hash (сохранён)" else "API Hash") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = { onConnect(apiIdInput, apiHashInput) },
-                        enabled = !state.isTelegramBusy && apiIdInput.isNotBlank() && apiHashInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Подключить Telegram", maxLines = 1, softWrap = false)
-                    }
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.INITIALIZING -> {
-                    Text(
-                        text = "Инициализация сессии TDLib...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.WAIT_PHONE -> {
-                    Button(
-                        onClick = onRequestQr,
-                        enabled = !state.isTelegramBusy,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Войти по QR-коду (быстрее, без SMS)", maxLines = 1, softWrap = false)
-                    }
-                    OutlinedTextField(
-                        value = phoneInput,
-                        onValueChange = { phoneInput = it },
-                        label = { Text("Или номер телефона (+7...)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onSubmitPhone(phoneInput) },
-                            enabled = !state.isTelegramBusy && phoneInput.isNotBlank(),
-                        ) { Text("Отправить код", maxLines = 1, softWrap = false) }
-                        TextButton(onClick = onDisconnect, enabled = !state.isTelegramBusy) {
-                            Text("Сбросить", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.WAIT_QR -> {
-                    if (tgStatus.qrLink.isNotBlank()) {
-                        TelegramQrCodeBox(link = tgStatus.qrLink)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Button(
-                                onClick = {
-                                    runCatching { uriHandler.openUri(tgStatus.qrLink) }
-                                        .onFailure { onNotify("Отсканируйте QR-код с другого устройства или скопируйте ссылку") }
-                                },
-                            ) { Text("Открыть в Telegram", maxLines = 1, softWrap = false) }
-                            OutlinedButton(
-                                onClick = {
-                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Telegram QR", tgStatus.qrLink))
-                                    onNotify("Ссылка tg://login скопирована")
-                                },
-                            ) { Text("Копировать ссылку", maxLines = 1, softWrap = false) }
-                        }
-                    }
-                    TextButton(onClick = onDisconnect, enabled = !state.isTelegramBusy) {
-                        Text("Сбросить", maxLines = 1, softWrap = false)
-                    }
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.WAIT_CODE -> {
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { codeInput = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Код из чата Telegram") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Button(
-                            onClick = { onSubmitCode(codeInput) },
-                            enabled = !state.isTelegramBusy && codeInput.isNotBlank(),
-                        ) { Text("Подтвердить", maxLines = 1, softWrap = false) }
-                        OutlinedButton(onClick = onResendCode, enabled = !state.isTelegramBusy) {
-                            Text("Повторить код", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(onClick = onRequestQr, enabled = !state.isTelegramBusy) {
-                            Text("Войти по QR", maxLines = 1, softWrap = false)
-                        }
-                        TextButton(onClick = onDisconnect, enabled = !state.isTelegramBusy) {
-                            Text("Сбросить", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.WAIT_PASSWORD -> {
-                    OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = { passwordInput = it },
-                        label = { Text("Облачный пароль (2FA)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { onSubmitPassword(passwordInput) },
-                            enabled = !state.isTelegramBusy && passwordInput.isNotBlank(),
-                        ) { Text("Войти", maxLines = 1, softWrap = false) }
-                        OutlinedButton(onClick = onDisconnect, enabled = !state.isTelegramBusy) {
-                            Text("Сбросить", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-
-                io.github.deedtm.omniterm.domain.model.TelegramAuthStep.READY -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Учебная папка", style = MaterialTheme.typography.labelLarge)
-                        TextButton(onClick = onRefreshFolders, enabled = !state.isTelegramBusy) {
-                            Text("Обновить папки", maxLines = 1, softWrap = false)
-                        }
-                    }
-
-                    if (tgStatus.folders.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            tgStatus.folders.forEach { folder ->
-                                val isSelected = tgCfg.selectedFolderId == folder.id ||
-                                    (tgCfg.selectedFolderId == null && tgCfg.selectedFolderTitle.equals(folder.title, ignoreCase = true))
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        folderNameInput = folder.title
-                                        onSelectFolder(folder.id, folder.title)
-                                    },
-                                    label = {
-                                        Text(
-                                            text = folder.title,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = folderNameInput,
-                            onValueChange = { folderNameInput = it },
-                            label = { Text("Или введите название папки") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                val matched = tgStatus.folders.firstOrNull {
-                                    it.title.equals(folderNameInput.trim(), ignoreCase = true)
-                                }
-                                onSelectFolder(matched?.id, folderNameInput.trim())
-                            },
-                            enabled = folderNameInput.isNotBlank(),
-                        ) {
-                            Text("Ок", maxLines = 1, softWrap = false)
-                        }
-                    }
-
-                    val streams = tgStatus.streams.ifEmpty { tgCfg.cachedStreams }
-                    val boundCount = streams.count { tgCfg.chatSubjectBindings.containsKey(it.streamKey) }
-                    val subjectsById = remember(state.subjects) { state.subjects.associateBy { it.id } }
-
-                    if (tgCfg.selectedFolderId != null || tgCfg.selectedFolderTitle.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = if (streams.isEmpty()) {
-                                        "Связь чатов с предметами"
-                                    } else {
-                                        "Связь чатов с предметами ($boundCount из ${streams.size})"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                                if (boundCount > 0) {
-                                    streams.filter { tgCfg.chatSubjectBindings.containsKey(it.streamKey) }
-                                        .take(3)
-                                        .forEach { st ->
-                                            val targetId = tgCfg.chatSubjectBindings[st.streamKey]
-                                            val targetName = when (targetId) {
-                                                io.github.deedtm.omniterm.domain.model.TelegramConfig.GENERAL_BINDING -> "Общее (Инфо)"
-                                                else -> subjectsById[targetId]?.name ?: "—"
-                                            }
-                                            Text(
-                                                text = "• ${st.displayTitle} → $targetName",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onOpenStreamBindings,
-                                        enabled = !state.isTelegramBusy,
-                                    ) { Text("Настроить связи", maxLines = 1, softWrap = false) }
-                                    TextButton(
-                                        onClick = onAutoBindStreams,
-                                        enabled = !state.isTelegramBusy,
-                                    ) { Text("Авто-подбор", maxLines = 1, softWrap = false) }
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Глубина:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        listOf(3, 7, 14).forEach { days ->
-                            FilterChip(
-                                selected = tgCfg.lookbackDays == days,
-                                onClick = { onUpdateLookbackDays(days) },
-                                label = { Text("$days дн.", maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onSyncNow,
-                            enabled = !state.isTelegramBusy && !state.isAiBusy &&
-                                (tgCfg.selectedFolderId != null || tgCfg.selectedFolderTitle.isNotBlank()),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Собрать новости", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onRescanLookback,
-                            enabled = !state.isTelegramBusy && !state.isAiBusy &&
-                                (tgCfg.selectedFolderId != null || tgCfg.selectedFolderTitle.isNotBlank()),
-                        ) {
-                            Text("За ${tgCfg.lookbackDays} дн.", maxLines = 1, softWrap = false)
-                        }
-                    }
-
-                    TextButton(
-                        onClick = onDisconnect,
-                        enabled = !state.isTelegramBusy,
-                    ) {
-                        Text("Отключить Telegram", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-}
-
-@Composable
-private fun TelegramQrCodeBox(link: String) {
-    val matrix = remember(link) {
-        runCatching {
-            com.google.zxing.qrcode.QRCodeWriter().encode(
-                link,
-                com.google.zxing.BarcodeFormat.QR_CODE,
-                0,
-                0,
-                mapOf(com.google.zxing.EncodeHintType.MARGIN to 1),
-            )
-        }.getOrNull()
-    }
-    if (matrix != null) {
-        Surface(
-            color = androidx.compose.ui.graphics.Color.White,
-            shape = MaterialTheme.shapes.medium,
-            tonalElevation = 1.dp,
-        ) {
-            androidx.compose.foundation.Canvas(
-                modifier = Modifier
-                    .padding(12.dp)
-                    .size(210.dp),
-            ) {
-                val cellW = size.width / matrix.width.toFloat()
-                val cellH = size.height / matrix.height.toFloat()
-                for (y in 0 until matrix.height) {
-                    for (x in 0 until matrix.width) {
-                        if (matrix.get(x, y)) {
-                            drawRect(
-                                color = androidx.compose.ui.graphics.Color.Black,
-                                topLeft = androidx.compose.ui.geometry.Offset(x * cellW, y * cellH),
-                                size = androidx.compose.ui.geometry.Size(cellW + 0.5f, cellH + 0.5f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TelegramStreamBindingsDialog(
-    streams: List<io.github.deedtm.omniterm.domain.model.TelegramChatStream>,
-    subjects: List<io.github.deedtm.omniterm.domain.model.Subject>,
-    bindings: Map<String, String>,
-    isBusy: Boolean,
-    onRefreshStreams: () -> Unit,
-    onAutoBind: () -> Unit,
-    onBind: (streamKey: String, subjectId: String?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var editingStream by remember { mutableStateOf<io.github.deedtm.omniterm.domain.model.TelegramChatStream?>(null) }
-    val subjectsById = remember(subjects) { subjects.associateBy { it.id } }
-
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Связь чатов и предметов") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onRefreshStreams, enabled = !isBusy) {
-                        Text("Обновить чаты", maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(onClick = onAutoBind, enabled = !isBusy && streams.isNotEmpty()) {
-                        Text("Авто-подбор", maxLines = 1, softWrap = false)
-                    }
-                }
-                if (streams.isEmpty()) {
-                    Text(
-                        text = if (isBusy) "Загружаю чаты и топики папки..." else "Нажмите «Обновить чаты», чтобы загрузить список из папки Telegram.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    androidx.compose.foundation.lazy.LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .size(width = 320.dp, height = 340.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(streams.size, key = { streams[it].streamKey }) { idx ->
-                            val st = streams[idx]
-                            val currentTarget = bindings[st.streamKey]
-                            val targetLabel = when (currentTarget) {
-                                null -> "Авто (ИИ)"
-                                io.github.deedtm.omniterm.domain.model.TelegramConfig.GENERAL_BINDING -> "Общее (Инфо)"
-                                else -> subjectsById[currentTarget]?.name ?: "Авто (ИИ)"
-                            }
-                            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = st.topicTitle ?: st.chatTitle,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (!st.topicTitle.isNullOrBlank()) {
-                                            Text(
-                                                text = "Форум: ${st.chatTitle}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    TextButton(onClick = { editingStream = st }) {
-                                        Text(
-                                            text = targetLabel,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Готово", maxLines = 1, softWrap = false) }
-        },
-    )
-
-    editingStream?.let { stream ->
-        val currentTarget = bindings[stream.streamKey]
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { editingStream = null },
-            title = { Text(stream.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+    val updInfo = state.latestUpdateInfo
+    if (showUpdateDialog && updInfo != null && updInfo.isUpdateAvailable) {
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Доступна v${updInfo.latestVersion}") },
             text = {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    FilterChip(
-                        selected = currentTarget == null,
-                        onClick = {
-                            onBind(stream.streamKey, null)
-                            editingStream = null
-                        },
-                        label = { Text("Авто (ИИ)", maxLines = 1, softWrap = false) },
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Сейчас установлена v${updInfo.currentVersion}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    FilterChip(
-                        selected = currentTarget == io.github.deedtm.omniterm.domain.model.TelegramConfig.GENERAL_BINDING,
-                        onClick = {
-                            onBind(stream.streamKey, io.github.deedtm.omniterm.domain.model.TelegramConfig.GENERAL_BINDING)
-                            editingStream = null
-                        },
-                        label = { Text("Общее (Инфо)", maxLines = 1, softWrap = false) },
-                    )
-                    subjects.forEach { subj ->
-                        FilterChip(
-                            selected = currentTarget == subj.id,
-                            onClick = {
-                                onBind(stream.streamKey, subj.id)
-                                editingStream = null
-                            },
-                            label = {
-                                Text(
-                                    text = subj.name,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
+                    if (updInfo.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = updInfo.releaseNotes.take(360),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { editingStream = null }) { Text("Закрыть", maxLines = 1, softWrap = false) }
+                Button(
+                    onClick = {
+                        showUpdateDialog = false
+                        val targetUrl = updInfo.apkDownloadUrl ?: updInfo.releasePageUrl
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                        }
+                    },
+                ) {
+                    Text("Скачать", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpdateDialog = false }) {
+                    Text("Закрыть", maxLines = 1, softWrap = false)
+                }
             },
         )
     }

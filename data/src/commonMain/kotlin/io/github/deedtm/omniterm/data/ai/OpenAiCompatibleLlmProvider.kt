@@ -185,7 +185,7 @@ class OpenAiCompatibleLlmProvider(
             }
         } catch (ex: Exception) {
             logger?.info("CloudBalance", "$providerDisplayName: не удалось получить баланс (${ex.message})")
-            ProviderBalanceState.Error(ex.message ?: "Ошибка сети")
+            ProviderBalanceState.Error(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось проверить баланс"))
         }
     }
 
@@ -350,7 +350,10 @@ class OpenAiCompatibleLlmProvider(
             val ids = parsed.data.map { it.id }.distinct().sorted()
             AppResult.Success(if (ids.isNotEmpty()) ids else fallbackModels)
         } catch (ex: Exception) {
-            AppResult.Failure(AppError.Network(ex.message ?: "Ошибка сети", null))
+            logger?.error("CloudModels", "$providerDisplayName: ошибка загрузки моделей (${ex.message})")
+            AppResult.Failure(
+                AppError.Network(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось загрузить список моделей"), null),
+            )
         }
     }
 
@@ -683,7 +686,12 @@ class OpenAiCompatibleLlmProvider(
             )
         } catch (ex: Exception) {
             logger?.error("CloudLLM", "Исключение $providerDisplayName: ${ex.message}", ex.stackTraceToString().take(800))
-            AttemptOutcome.Error(AppError.Network(ex.message ?: "Ошибка запроса к $providerDisplayName", null))
+            AttemptOutcome.Error(
+                AppError.Network(
+                    io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Ошибка запроса к $providerDisplayName"),
+                    null,
+                ),
+            )
         }
     }
 

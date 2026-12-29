@@ -152,7 +152,7 @@ class DomainEnginesTest {
         assertTrue(cloudPrompt1.userPrompt.contains("TARGET_STUDENT"))
 
         val rulesIdx = cloudPrompt1.userPrompt.indexOf("=== ПРОФИЛЬ ===")
-        val stateIdx = cloudPrompt1.userPrompt.indexOf("=== АКТИВНЫЕ ПРЕДМЕТЫ ===")
+        val stateIdx = cloudPrompt1.userPrompt.indexOf("=== АКТИВНЫЕ КУРСЫ ===")
         assertTrue(rulesIdx in 0 until stateIdx)
 
         val aiCorePrompt = promptBuilder.buildStrategicPrompt(profile, states, scores, ProviderType.AICORE_LOCAL, "2026-11-30")

@@ -255,11 +255,12 @@ class SourceRepositoryImpl(
                 }
                 AppResult.Success(updated)
             } catch (ex: Exception) {
-                val errMsg = ex.message ?: "Ошибка синхронизации"
-                logger.error("Sync", "Ошибка источника «${source.title}»: $errMsg", ex.stackTraceToString().take(800))
-                val failed = source.copy(syncStatus = SyncStatus.ERROR, lastError = errMsg)
+                val rawErr = ex.message ?: "Ошибка синхронизации"
+                logger.error("Sync", "Ошибка источника «${source.title}»: $rawErr", ex.stackTraceToString().take(800))
+                val friendlyErr = io.github.deedtm.omniterm.data.util.toFriendlyUserError(rawErr, "Не удалось обновить источник")
+                val failed = source.copy(syncStatus = SyncStatus.ERROR, lastError = friendlyErr)
                 dataSourceDao.upsert(failed.toEntity())
-                AppResult.Failure(AppError.Network(errMsg))
+                AppResult.Failure(AppError.Network(friendlyErr))
             }
         }
 
@@ -309,7 +310,10 @@ class SourceRepositoryImpl(
                 val fetched = runCatching {
                     fetchGoogleSheet(source.location, source.selectedTab, effectiveGroupCode)
                 }.getOrElse { ex ->
-                    return@runExclusive AppResult.Failure(AppError.Network(ex.message ?: "Ошибка загрузки таблицы"))
+                    logger.error("SheetSchema", "Ошибка загрузки таблицы: ${ex.message}")
+                    return@runExclusive AppResult.Failure(
+                        AppError.Network(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось загрузить таблицу")),
+                    )
                 }
                 val baseline = HeuristicSheetSchemaDetector.detect(
                     rows = fetched.rows,
@@ -399,8 +403,11 @@ class SourceRepositoryImpl(
         val effectiveGroupCode = if (subject?.rules?.filterByAcademicGroup == false) "" else profile.groupCode
         val fetched = runCatching {
             fetchGoogleSheet(source.location, source.selectedTab, effectiveGroupCode)
-        }.getOrElse {
-            return@withContext AppResult.Failure(AppError.Network(it.message ?: "Ошибка загрузки таблицы"))
+        }.getOrElse { ex ->
+            logger.error("SheetMapping", "Ошибка загрузки таблицы: ${ex.message}")
+            return@withContext AppResult.Failure(
+                AppError.Network(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось загрузить таблицу")),
+            )
         }
         val detectedStudentRow = findStudentRowIndex(fetched.rows, mapping.nameColumnIndex, profile.fullName)
             ?: mapping.studentRowIndex?.takeIf { it in fetched.rows.indices }
@@ -485,7 +492,7 @@ class SourceRepositoryImpl(
         overrideModelId: String?,
     ): AppResult<CourseBlueprint> = withContext(dispatchers.io) {
         val subject = subjectDao.getById(subjectId)?.toDomain()
-            ?: return@withContext AppResult.Failure(AppError.Storage("Предмет не найден"))
+            ?: return@withContext AppResult.Failure(AppError.Storage("Курс не найден"))
         val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
         val config = preferencesStore.observeLlmConfig().first()
         val modelId = overrideModelId?.takeIf { it.isNotBlank() }
@@ -517,7 +524,7 @@ class SourceRepositoryImpl(
     ): AppResult<BatchBlueprintCompileReport> = withContext(dispatchers.io) {
         val allSubjects = subjectDao.getActiveSubjects().map { it.toDomain() }
         if (allSubjects.isEmpty()) {
-            return@withContext AppResult.Failure(AppError.Parse("Сначала добавьте хотя бы один предмет"))
+            return@withContext AppResult.Failure(AppError.Parse("Сначала добавь хотя бы один курс"))
         }
         val (providerType, llm) = llmRouter.selectNormalizationProvider(overrideProvider)
         val config = preferencesStore.observeLlmConfig().first()
@@ -527,7 +534,7 @@ class SourceRepositoryImpl(
 
         aiJobManager.runExclusive(
             kind = AiJobKind.COURSE_BLUEPRINT_COMPILE,
-            label = "Настройка всех предметов",
+            label = "Настройка всех курсов",
             provider = providerType,
             modelId = modelId,
             estimatedDurationMs = (allSubjects.size.coerceAtLeast(1) * if (providerType.isLocal) 25_000L else 10_000L),
@@ -550,7 +557,7 @@ class SourceRepositoryImpl(
                         succeeded = 0,
                         failed = 0,
                         skipped = skipped,
-                        details = listOf("Нет предметов с источниками или заметками"),
+                        details = listOf("Нет курсов с источниками или заметками"),
                     ),
                 )
             }
@@ -596,7 +603,7 @@ class SourceRepositoryImpl(
     ): AppResult<InboxParseResult> = withContext(dispatchers.io) {
         val cleanedText = rawText.trim()
         if (cleanedText.isBlank() && attachments.isEmpty()) {
-            return@withContext AppResult.Failure(AppError.Parse("Введите текст, ссылку или прикрепите фото/файл"))
+            return@withContext AppResult.Failure(AppError.Parse("Введи текст, ссылку или прикрепи фото/файл"))
         }
         val subjects = subjectDao.getActiveSubjects().map { it.toDomain() }
 
@@ -806,7 +813,7 @@ class SourceRepositoryImpl(
                     val block = buildString {
                         appendLine("=== Веб-страница ($webUrl) ===")
                         if (scheduleSubjects.isNotEmpty()) {
-                            appendLine("Найдены предметы из HTML-расписания:")
+                            appendLine("Найдены курсы из HTML-расписания:")
                             scheduleSubjects.take(25).forEach { s ->
                                 val days = s.classDaysOfWeek.joinToString(",")
                                 appendLine("- ${s.name} (~${formatCompactNumber(s.weeklyClassHours.toDouble())} ч/нед, дни: [$days])")
@@ -831,7 +838,7 @@ class SourceRepositoryImpl(
                     append(attachmentTextBlocks.joinToString("\n\n"))
                 }
                 if (isBlank() && (imageBase64List.isNotEmpty() || audioInputs.isNotEmpty())) {
-                    append("Разбери приложенные фото или голосовое сообщение (оценки, расписание, устные обновления) и разложи по предметам и «Инфо».")
+                    append("Разбери приложенные фото или голосовое сообщение (оценки, расписание, устные обновления) и разложи по курсам и «Инфо».")
                 }
             }.trim()
 
@@ -1684,7 +1691,7 @@ class SourceRepositoryImpl(
             val source = dataSourceDao.getById(sourceId)?.toDomain()
                 ?: return@withContext AppResult.Failure(AppError.Storage("Источник не найден"))
             val digest = materialDigestDao.getBySourceId(sourceId)
-                ?: return@withContext AppResult.Failure(AppError.Parse("Сначала синхронизируйте материал"))
+                ?: return@withContext AppResult.Failure(AppError.Parse("Сначала синхронизируй материал"))
             val currentIndex = digest.toDomain()
                 ?: return@withContext AppResult.Failure(AppError.Parse("Индекс материала пуст"))
 
@@ -1769,13 +1776,13 @@ class SourceRepositoryImpl(
     ): AppResult<List<ImportedScheduleSubject>> = withContext(dispatchers.io) {
         val url = scheduleUrl.trim()
         if (url.isBlank()) {
-            return@withContext AppResult.Failure(AppError.Parse("Укажите ссылку на расписание (Google Таблица или сайт HTML)"))
+            return@withContext AppResult.Failure(AppError.Parse("Укажи ссылку на расписание (Google Таблица или сайт HTML)"))
         }
         val isGoogleSheet = url.contains("docs.google.com/spreadsheets", ignoreCase = true)
         try {
             if (isGoogleSheet) {
                 if (groupCode.isBlank()) {
-                    return@withContext AppResult.Failure(AppError.Parse("Укажите код группы (например, M9101)"))
+                    return@withContext AppResult.Failure(AppError.Parse("Укажи код группы (например, M9101)"))
                 }
                 val fetched = fetchGoogleSheet(url, selectedTab = null)
                 val subjects = ScheduleSubjectImporter.extractSubjectsForGroup(fetched.rows, groupCode)
@@ -1803,10 +1810,13 @@ class SourceRepositoryImpl(
             if (aiExtracted.isNotEmpty()) {
                 AppResult.Success(aiExtracted)
             } else {
-                AppResult.Failure(AppError.Parse("Не удалось распознать предметы со страницы расписания — попробуйте кинуть ссылку во «Вброс»"))
+                AppResult.Failure(AppError.Parse("Не удалось распознать курсы со страницы расписания — попробуй кинуть ссылку во «Вброс»"))
             }
         } catch (ex: Exception) {
-            AppResult.Failure(AppError.Network(ex.message ?: "Не удалось загрузить расписание"))
+            logger.error("ScheduleImport", "Ошибка загрузки расписания: ${ex.message}")
+            AppResult.Failure(
+                AppError.Network(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось загрузить расписание")),
+            )
         }
     }
 
@@ -1829,9 +1839,9 @@ class SourceRepositoryImpl(
             compactScheduleText
         }
         val sys = """
-Извлеки список уникальных учебных предметов из текста расписания.
+Извлеки список уникальных учебных курсов из текста расписания.
 Верни СТРОГО JSON без markdown:
-{"subjects":[{"name":"Название предмета","weeklyClassHours":3.0,"classDaysOfWeek":[1,3]}]}
+{"subjects":[{"name":"Название курса","weeklyClassHours":3.0,"classDaysOfWeek":[1,3]}]}
 Дни недели: 1=Пн..7=Вс. Игнорируй номера аудиторий, ФИО преподавателей и названия дней недели.
         """.trimIndent()
         val usr = buildString {
@@ -1886,7 +1896,12 @@ class SourceRepositoryImpl(
             source
         }.fold(
             onSuccess = { syncSource(it.id, allowLlmNormalization = false) },
-            onFailure = { AppResult.Failure(AppError.Storage(it.message ?: "Ошибка привязки файла")) },
+            onFailure = { ex ->
+                logger.error("FileAttach", "Ошибка привязки файла: ${ex.message}")
+                AppResult.Failure(
+                    AppError.Storage(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось прикрепить файл")),
+                )
+            },
         )
     }
 
@@ -2726,7 +2741,7 @@ class SourceRepositoryImpl(
             )
         }
         throw IllegalStateException(
-            "Нет доступа к файлу «${source.title}» (система отозвала разрешение) — прикрепите файл заново",
+            "Нет доступа к файлу «${source.title}» (система отозвала разрешение) — прикрепи файл заново",
             ex,
         )
     }
@@ -3017,7 +3032,7 @@ class SourceRepositoryImpl(
             header("User-Agent", "OmniTerm/1.0")
         }
         if (!resp.status.isSuccess()) {
-            error("HTTP ${resp.status.value} при загрузке таблицы (проверьте доступ «по ссылке»)")
+            error("HTTP ${resp.status.value} при загрузке таблицы (проверь доступ «по ссылке»)")
         }
         val csvRows = Rfc4180CsvParser.parse(resp.bodyAsText())
         return FetchedSheet(

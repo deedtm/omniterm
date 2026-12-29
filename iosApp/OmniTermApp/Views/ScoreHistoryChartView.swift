@@ -41,8 +41,8 @@ struct ScoreHistoryChartView: View {
                         if let mine = pt.studentScore?.doubleValue {
                             LineMark(
                                 x: .value("Дата", date),
-                                y: .value("Вы", mine),
-                                series: .value("Серия", "Вы")
+                                y: .value("Ты", mine),
+                                series: .value("Серия", "Ты")
                             )
                             .foregroundStyle(Color.accentColor)
                             .lineStyle(StrokeStyle(lineWidth: 2.5))
@@ -53,7 +53,7 @@ struct ScoreHistoryChartView: View {
                 .frame(height: 150)
 
                 HStack(spacing: 12) {
-                    Label("Ваш балл", systemImage: "circle.fill")
+                    Label("Твой балл", systemImage: "circle.fill")
                         .font(.caption2)
                         .foregroundStyle(Color.accentColor)
                     Label("Медиана гр.", systemImage: "minus")

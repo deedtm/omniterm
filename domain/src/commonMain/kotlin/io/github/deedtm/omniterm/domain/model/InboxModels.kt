@@ -4,10 +4,10 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class InboxActionType(val labelRu: String) {
-    CREATE_SUBJECT("Новый предмет"),
-    UPDATE_SUBJECT_SETTINGS("Настройка предмета"),
+    CREATE_SUBJECT("Новый курс"),
+    UPDATE_SUBJECT_SETTINGS("Настройка курса"),
     MARK_COURSE_COMPLETED("Завершить курс"),
-    DELETE_SUBJECT("Удалить предмет"),
+    DELETE_SUBJECT("Удалить курс"),
     ATTACH_SOURCE("Подключить источник"),
     UPSERT_MEMORY("Обновить контекст"),
     RESOLVE_MEMORY("Закрыть заметку"),

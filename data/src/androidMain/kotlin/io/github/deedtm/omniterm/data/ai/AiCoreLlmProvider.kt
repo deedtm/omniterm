@@ -130,9 +130,9 @@ class AiCoreLlmProvider(
                 val status = client.checkStatus()
                 if (status != FeatureStatus.AVAILABLE) {
                     val msg = when (status) {
-                        FeatureStatus.DOWNLOADABLE -> "Модель не скачана (DOWNLOADABLE) — нажмите «Скачать»"
-                        FeatureStatus.DOWNLOADING -> "Модель ещё скачивается (DOWNLOADING)"
-                        FeatureStatus.UNAVAILABLE -> "AICore недоступен (UNAVAILABLE)"
+                        FeatureStatus.DOWNLOADABLE -> "Модель не скачана — нажми «Скачать»"
+                        FeatureStatus.DOWNLOADING -> "Модель ещё скачивается"
+                        FeatureStatus.UNAVAILABLE -> "AICore недоступен"
                         else -> "AICore не готов (статус=$status)"
                     }
                     logger.warn("AICore", "Пинг-тест отклонён: $msg")
@@ -339,7 +339,7 @@ class AiCoreLlmProvider(
                 GenAiException.ErrorCode.NOT_SUPPORTED ->
                     "Gemini Nano не поддерживается или не активирован $coreTag"
                 GenAiException.ErrorCode.BUSY ->
-                    "AICore занят другой задачей — повторите позже $coreTag"
+                    "AICore занят другой задачей — попробуй позже $coreTag"
                 GenAiException.ErrorCode.REQUEST_TOO_LARGE ->
                     "Промпт превысил окно локальной модели $coreTag"
                 GenAiException.ErrorCode.REQUEST_TOO_SMALL ->
@@ -368,7 +368,7 @@ class AiCoreLlmProvider(
             t is NoSuchMethodError || raw.contains("NoSuchMethodError", ignoreCase = true) ->
                 "Несовместимость библиотек AICore (${t.javaClass.simpleName}: ${raw.take(120)})"
             raw.contains("601") || raw.contains("BINDING", ignoreCase = true) ->
-                "Нет подключения к сервису Android AICore (код 601). Проверьте обновления AICore и статус системы"
+                "Нет подключения к сервису Android AICore (код 601). Проверь обновления AICore и статус системы"
             raw.isBlank() -> t.javaClass.simpleName
             else -> "${t.javaClass.simpleName}: $raw"
         }

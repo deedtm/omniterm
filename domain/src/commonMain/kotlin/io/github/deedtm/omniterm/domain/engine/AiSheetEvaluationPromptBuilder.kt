@@ -56,7 +56,7 @@ object AiSheetEvaluationPromptBuilder {
   "laggingTasks": [
     {"title": "ДЗ 3", "studentValue": "0", "groupCompletionRate": 0.75}
   ],
-  "summaryNote": "1 короткое понятное предложение на русском: как посчитан балл и как студент идёт относительно медианы группы"
+  "summaryNote": "пустая строка \"\", если всё обычно. Пиши 1 короткую фразу ТОЛЬКО при неочевидном нюансе (починена формула, учтён свежий вброс, особое правило). НЕ повторяй балл и медиану словами."
 }
 
 Правила полей:
@@ -70,7 +70,7 @@ object AiSheetEvaluationPromptBuilder {
         val user = buildString {
             appendLine("Дата: $todayIsoDate")
             if (subject != null) {
-                appendLine("Предмет: ${subject.name} (формат: ${subject.effectiveAssessmentFormat.labelRu}, цель: ${subject.displayTargetLabel})")
+                appendLine("Курс: ${subject.name} (формат: ${subject.effectiveAssessmentFormat.labelRu}, цель: ${subject.displayTargetLabel})")
                 if (subject.rules.freeformNotes.isNotBlank()) {
                     appendLine("Правила курса: ${mask(subject.rules.freeformNotes).take(450)}")
                 }

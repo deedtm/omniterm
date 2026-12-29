@@ -190,7 +190,7 @@ class ContinuousVoiceDictator(
                                 if (consecutiveSilentErrors >= MAX_SILENT_RETRIES) {
                                     active = false
                                     destroyRecognizerOnMain()
-                                    onStopped("Тишина — нажмите «Голос», когда будете готовы говорить")
+                                    onStopped("Тишина — нажми «Голос», когда будешь готов говорить")
                                 } else {
                                     scheduleRestart(delayMs = 1_400L)
                                 }

@@ -148,7 +148,7 @@ class PreferencesStore(
                 val decoded = runCatching { Base64.decode(decrypted) }.getOrNull()
                 if (decoded != null && decoded.isNotEmpty()) return@withLock decoded
             }
-            error("Не удалось расшифровать ключ базы Telegram; переподключите Telegram в настройках")
+            error("Не удалось расшифровать ключ базы Telegram; переподключи Telegram в настройках")
         }
         val bytes = secureRandomBytes(32)
         val encoded = Base64.encode(bytes)

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,11 +53,13 @@ fun GroupPerformanceSheet(
     onDismiss: () -> Unit,
 ) {
     var hideNames by remember(roster.sourceId) { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -72,11 +76,6 @@ fun GroupPerformanceSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "Локально · не отправляется в облачный ИИ и бэкапы",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Spacer(Modifier.width(8.dp))
                 FilterChip(
@@ -92,7 +91,7 @@ fun GroupPerformanceSheet(
                     },
                     label = {
                         Text(
-                            text = if (hideNames) "Показать" else "Скрыть имена",
+                            text = if (hideNames) "Показать имена" else "Скрыть имена",
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -131,7 +130,7 @@ fun GroupPerformanceSheet(
 
             if (roster.histogram.isNotEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -163,7 +162,7 @@ fun GroupPerformanceSheet(
                     val bg = if (peer.isCurrentUser) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.surfaceContainerHigh
                     }
                     val fg = if (peer.isCurrentUser) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -230,7 +229,7 @@ fun GroupPerformanceSheet(
 private fun StatChip(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(14.dp),
     ) {
         Column(

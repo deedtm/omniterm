@@ -109,13 +109,13 @@ class CoreUtilitiesTest {
         assertNotNull(red)
         assertEquals(CellColorAnalyzer.ColorHealthBand.CRITICAL_RED, red.band)
         assertTrue(red.healthScore <= -0.60f)
-        assertTrue(red.textDescriptionRu.contains("красн", ignoreCase = true))
+        assertEquals("Критично", red.textDescriptionRu)
 
         val green = CellColorAnalyzer.analyze("#38B000")
         assertNotNull(green)
         assertEquals(CellColorAnalyzer.ColorHealthBand.EXCELLENT_GREEN, green.band)
         assertTrue(green.healthScore >= 0.60f)
-        assertTrue(green.textDescriptionRu.contains("зел", ignoreCase = true))
+        assertEquals("Отлично", green.textDescriptionRu)
 
         val yellow = CellColorAnalyzer.analyze("#FFF176")
         assertNotNull(yellow)

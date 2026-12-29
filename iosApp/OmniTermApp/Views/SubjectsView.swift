@@ -58,9 +58,9 @@ struct SubjectsView: View {
                         )
                     } else if store.dashboard.subjects.isEmpty {
                     ContentUnavailableView {
-                        Label("Нет предметов", systemImage: "books.vertical")
+                        Label("Нет курсов", systemImage: "books.vertical")
                     } description: {
-                        Text("Добавьте предмет вручную или импортируйте всё расписание группы одной ссылкой или HTML-файлом.")
+                        Text("Добавь курс или импортируй расписание.")
                     } actions: {
                         Button {
                             showImportScheduleSheet = true
@@ -100,7 +100,7 @@ struct SubjectsView: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                             if let srcCount = sourceCountsBySubject[status.subject.id], srcCount > 0 {
-                                                Text("· ист: \(srcCount)")
+                                                Text("· ист. \(srcCount)")
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
                                             }
@@ -108,7 +108,9 @@ struct SubjectsView: View {
                                     }
 
                                     Spacer()
-                                    TemperatureBadge(temperature: status.temperature)
+                                    if status.temperature != .calm {
+                                        TemperatureBadge(temperature: status.temperature)
+                                    }
                                 }
                                 .padding(.vertical, 2)
                             }
@@ -162,7 +164,7 @@ struct SubjectsView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .contentMargins(.bottom, 88, for: .scrollContent)
+                    .contentMargins(.bottom, 24, for: .scrollContent)
                     .searchable(text: $searchText, prompt: "Поиск курса")
                     .refreshable {
                         await store.syncAllSources()
@@ -170,9 +172,16 @@ struct SubjectsView: View {
                 }
             }
             }
-            .navigationTitle(selectedSection == 1 && !store.dashboard.subjects.isEmpty ? "Итоги и группа" : "Курсы")
+            .navigationTitle("Курсы")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        store.showInboxSheet = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("Вброс")
+
                     Button {
                         showGeneralNotesSheet = true
                     } label: {
@@ -257,7 +266,7 @@ struct SubjectEditorSheet: View {
         NavigationStack {
             Form {
                 Section("Основное") {
-                    TextField("Название предмета", text: $name)
+                    TextField("Название курса", text: $name)
                     TextField("Цель (например, 5, Автомат, Зачёт)", text: $targetGrade)
                     Stepper("Пар/часов в неделю: \(String(format: "%.1f", weeklyHours))", value: $weeklyHours, in: 0...20, step: 0.5)
                 }
@@ -296,27 +305,29 @@ struct SubjectEditorSheet: View {
                 Section {
                     Toggle("Учитывать учебную группу", isOn: $filterByAcademicGroup)
                     if !filterByAcademicGroup {
-                        TextField("Отличительный признак (необязательно)", text: $customCohortMarker)
+                        TextField("Отличительный признак (необяз.)", text: $customCohortMarker)
                     }
                 } header: {
                     Text("Выборка в таблицах")
                 } footer: {
                     if filterByAcademicGroup {
-                        Text("В рейтинге и медиане учитывается только ваша учебная группа.")
+                        Text("Рейтинг только по твоей группе.")
                     } else {
                         Text("Например, поток, преподаватель или трек. Если оставить пустым — учитываются все студенты.")
                     }
                 }
 
-                Section("Правила курса (для ИИ)") {
-                    TextField("Система оценивания", text: $gradingSystem, axis: .vertical)
-                        .lineLimit(2...4)
-                    TextField("Порог зачёта / экзамена", text: $passThreshold)
-                    TextField("Свои заметки и нюансы", text: $freeformNotes, axis: .vertical)
-                        .lineLimit(2...5)
+                Section("Дополнительно") {
+                    DisclosureGroup("Дополнительно для ИИ") {
+                        TextField("Система оценивания", text: $gradingSystem, axis: .vertical)
+                            .lineLimit(2...4)
+                        TextField("Порог зачёта / экзамена", text: $passThreshold)
+                        TextField("Свои заметки и нюансы", text: $freeformNotes, axis: .vertical)
+                            .lineLimit(2...5)
+                    }
                 }
             }
-            .navigationTitle(existing == nil ? "Новый предмет" : "Редактировать")
+            .navigationTitle(existing == nil ? "Новый курс" : "Редактировать")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -389,32 +400,12 @@ struct ImportScheduleSheet: View {
                         .lineLimit(2...4)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Код группы (необязательно)", text: $groupCode)
+                    TextField("Код группы (необяз.)", text: $groupCode)
                         .textInputAutocapitalization(.characters)
                 } header: {
                     Text("Источник расписания")
                 } footer: {
                     Text("Поддерживаются Google Sheets, веб-страницы расписания вуза (HTML) и прямые ссылки на .ics. Если страница нестандартная — подключится ИИ.")
-                }
-
-                Section {
-                    Button {
-                        guard !isImporting else { return }
-                        isImporting = true
-                        Task { await runImport() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isImporting {
-                                ProgressView()
-                            } else {
-                                Label("Импортировать предметы", systemImage: "calendar.badge.plus")
-                                    .fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(scheduleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImporting)
                 }
             }
             .navigationTitle("Импорт расписания")
@@ -422,6 +413,18 @@ struct ImportScheduleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isImporting {
+                        ProgressView()
+                    } else {
+                        Button("Импорт") {
+                            guard !isImporting else { return }
+                            isImporting = true
+                            Task { await runImport() }
+                        }
+                        .disabled(scheduleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImporting)
+                    }
                 }
             }
             .onAppear {

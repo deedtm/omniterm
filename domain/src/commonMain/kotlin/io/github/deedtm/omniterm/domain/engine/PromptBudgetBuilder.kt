@@ -54,16 +54,16 @@ class PromptBudgetBuilder {
 
         val systemPrompt = if (compactMode) {
             """
-Ты — спокойный планировщик учёбы OmniTerm.
-0 срочных курсов и 0–2 задачи — АБСОЛЮТНО НОРМАЛЬНО. Не придумывай панику и не включай спокойные предметы в prioritizedTasks, если по ним нечего делать.
+Ты — спокойный планировщик учёбы OmniTerm. Обращайся к студенту на «ты» (не «вы»).
+0 срочных курсов и 0–2 задачи — АБСОЛЮТНО НОРМАЛЬНО. Не придумывай панику и не включай спокойные курсы в prioritizedTasks, если по ним нечего делать.
 Учитывай свежесть фактов: [свежо] главнее таблиц, [фон] проверяй по дате таблицы.
 Верни СТРОГО один JSON без markdown. Внутри строк ЗАПРЕЩЕНЫ двойные кавычки " (пиши «ёлочки»):
-{"executiveSummary":"1-2 предложения","allocations":[{"subjectName":"строка","temperature":"BURNING|ATTENTION|CALM","priorityRank":1,"statusNote":"коротко"}],"prioritizedTasks":[{"subjectName":"строка","taskTitle":"действие","dueHint":"срок","effort":"S|M|L","priority":"CRITICAL|HIGH|MEDIUM|LOW","rationale":"зачем"}]}
+{"executiveSummary":"1 короткая фраза до 90 символов","allocations":[{"subjectName":"строка","temperature":"BURNING|ATTENTION|CALM","priorityRank":1,"statusNote":"3-6 слов фактом"}],"prioritizedTasks":[{"subjectName":"строка","taskTitle":"действие","dueHint":"срок","effort":"S|M|L","priority":"CRITICAL|HIGH|MEDIUM|LOW","rationale":"коротко"}]}
             """.trimIndent()
         } else {
             """
-Ты — спокойный стратегический планировщик OmniTerm.
-Твоя задача — трезво оценить ТОЛЬКО активные предметы и предложить конкретные шаги на ближайшие 3–7 дней без искусственной драмы.
+Ты — спокойный стратегический планировщик OmniTerm. Обращайся к студенту на «ты» (не «вы»).
+Твоя задача — трезво оценить ТОЛЬКО активные курсы и предложить конкретные шаги на ближайшие 3–7 дней без искусственной драмы.
 
 ПРИОРИТЕТ И СВЕЖЕСТЬ ДАННЫХ:
 1. Свежий контекст студента с пометкой [свежо] важнее старых таблиц. Если студент недавно сдал работу, перенёс дедлайн или закрыл курс — верь свежему контексту.
@@ -72,23 +72,22 @@ class PromptBudgetBuilder {
 
 КАЛИБРОВКА ТЕМПЕРАТУРЫ (КРИТИЧЕСКИ ВАЖНО):
 - 0 срочных курсов (и даже 0 задач, если всё спокойно и закрыто) — абсолютно нормальный и хороший результат!
-- НЕ включай спокойные предметы в prioritizedTasks «для галочки».
+- НЕ включай спокойные курсы в prioritizedTasks «для галочки».
 - BURNING («Срочно») — ТОЛЬКО реальная ЧС: просроченный жёсткий штрафной дедлайн, угроза недопуска/провала барьера, экзамен через 0–3 дня при отставании, либо ручной статус «Срочно».
 - ATTENTION («Скоро») — плановая работа на неделю (ближайшая сдача/дедлайн 0–7 дней, умеренное отставание от медианы).
 - CALM («Спокойно») — всё ровно, просрочек и рисков нет (либо курс в режиме «Спокойный режим» / ручной статус «Спокойно»).
 
 Отвечай СТРОГО валидным JSON без markdown-обёртки и пояснений:
 {
-  "executiveSummary": "1–2 честных спокойных предложения о текущей неделе",
+  "executiveSummary": "1 короткая фраза до 90 символов, без воды и общих советов",
   "allocations": [
-    {"subjectName": "строка", "temperature": "BURNING|ATTENTION|CALM", "priorityRank": 1, "statusNote": "1 короткая конкретная причина"}
+    {"subjectName": "строка", "temperature": "BURNING|ATTENTION|CALM", "priorityRank": 1, "statusNote": "3–6 слов, только факт (например: «ДЗ 3 до Ср», «+4 к медиане»)"}
   ],
   "prioritizedTasks": [
-    {"subjectName": "строка", "taskTitle": "конкретное действие", "dueHint": "до Ср (2 д.) или на этой неделе", "effort": "S|M|L", "priority": "CRITICAL|HIGH|MEDIUM|LOW", "rationale": "зачем сейчас"}
+    {"subjectName": "строка", "taskTitle": "конкретное действие", "dueHint": "до Ср или 2д", "effort": "S|M|L", "priority": "CRITICAL|HIGH|MEDIUM|LOW", "rationale": "краткая причина"}
   ],
   "weakSpots": ["только реальные риски, иначе []"],
-  "strongSpots": ["где всё стабильно хорошо"],
-  "tacticalAdvice": ["1–3 практических спокойных совета, иначе []"]
+  "tacticalAdvice": ["максимум 2 конкретных совета до 60 символов, иначе []"]
 }
 Внутри строк используй «ёлочки» вместо двойных кавычек.
             """.trimIndent()
@@ -416,9 +415,9 @@ class PromptBudgetBuilder {
     private fun buildCandidate(headerPrefix: String, blocks: List<String>): String = buildString {
         appendLine(headerPrefix)
         appendLine()
-        appendLine("=== АКТИВНЫЕ ПРЕДМЕТЫ ===")
+        appendLine("=== АКТИВНЫЕ КУРСЫ ===")
         if (blocks.isEmpty()) {
-            appendLine("(активных предметов нет — все курсы завершены или ещё не добавлены)")
+            appendLine("(активных курсов нет — все курсы завершены или ещё не добавлены)")
         } else {
             blocks.forEach { appendLine(it) }
         }

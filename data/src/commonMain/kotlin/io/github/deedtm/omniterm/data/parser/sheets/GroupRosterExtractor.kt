@@ -144,22 +144,20 @@ object GroupRosterExtractor {
         )
 
         var currentRank = 0
-        var scoredCount = 0
         var prevScore: Double? = null
         var anonCounter = 0
         val peers = sorted.map { (_, score, entry) ->
             val rank = if (score != null) {
-                scoredCount += 1
                 val prev = prevScore
                 if (prev == null || kotlin.math.abs(score - prev) > 0.001) {
-                    currentRank = scoredCount
+                    currentRank += 1
                 }
                 prevScore = score
                 currentRank
             } else {
                 0
             }
-            val anonLabel = if (entry.isCurrentUser) "Вы" else "Студент #${++anonCounter}"
+            val anonLabel = if (entry.isCurrentUser) "Ты" else "Студент #${++anonCounter}"
             entry.copy(rank = rank, anonymizedLabel = anonLabel)
         }
 

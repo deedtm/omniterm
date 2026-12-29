@@ -153,7 +153,7 @@ object SheetCellPinningPromptBuilder {
         if (studentRowIdx != null) {
             appendLine("Строка студента (>>> Я <<<): Excel Row ${studentRowIdx + 1} (индекс $studentRowIdx)")
         } else {
-            appendLine("Строка студента не найдена по ФИО (покажите ключевые колонки/ячейки).")
+            appendLine("Строка студента не найдена по ФИО (покажи ключевые колонки/ячейки).")
         }
 
         val extraPiiCols = (0 until maxColsInSheet).filter { col ->

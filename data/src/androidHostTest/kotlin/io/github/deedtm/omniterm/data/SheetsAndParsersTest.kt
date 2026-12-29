@@ -242,7 +242,7 @@ class SheetsAndParsersTest {
         assertTrue(optInSummary.usesColorBasedGrading)
         assertNotNull(optInSummary.overallColorScore)
         assertTrue(optInSummary.overallColorScore!! < -0.5f)
-        assertTrue(optInSummary.overallColorText.contains("красн", ignoreCase = true))
+        assertTrue(optInSummary.overallColorText.contains("Критично", ignoreCase = true) || optInSummary.overallColorText.contains("Риск", ignoreCase = true))
         val midtermTask = optInSummary.taskComparisons.first { it.taskTitle == "Мидтерм" }
         assertTrue(midtermTask.isLaggingBehindGroup)
         assertTrue(midtermTask.cellColorText.isNotBlank())

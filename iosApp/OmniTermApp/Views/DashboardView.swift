@@ -6,6 +6,7 @@ struct DashboardView: View {
     @Environment(AppStore.self) private var store
     @Binding var selectedTab: Int
     @State private var isGeneratingPlan: Bool = false
+    @State private var expandHeroDetails: Bool = false
     @State private var showChangesSheet: Bool = false
     @State private var navSubject: Subject? = nil
     @State private var showNavSubject: Bool = false
@@ -16,39 +17,26 @@ struct DashboardView: View {
                 LazyVStack(spacing: 16) {
                     if store.dashboard.subjects.isEmpty {
                         ContentUnavailableView {
-                            Label("Пока нет предметов", systemImage: "books.vertical")
+                            Label("Добавь курсы", systemImage: "books.vertical")
                         } description: {
-                            Text("Импортируйте расписание, добавьте предметы вручную или отправьте всё одним сообщением во «Вброс».")
+                            Text("Отправь расписание или список курсов во вброс")
                         } actions: {
-                            Button("Открыть Вброс") {
+                            Button("Открыть вброс") {
                                 store.pendingInboxText = ""
                                 store.pendingInboxAttachments = []
                                 store.showInboxSheet = true
                             }
                             .omniProminentButtonStyle()
-
-                            Button("Перейти к курсам") {
-                                selectedTab = 2
-                            }
-                            .omniSecondaryButtonStyle()
                         }
                         .padding(.top, 40)
                     } else {
-                        summaryStrip
-
-                        if !store.changeEvents.isEmpty {
-                            changesStrip
-                        }
-
-                        if let plan = store.dashboard.latestAiPlan {
-                            aiPlanCard(plan)
-                        } else {
-                            generatePlanPromptCard
-                        }
+                        heroStatusCard
 
                         if !store.dashboard.topActionItems.isEmpty &&
                             (store.dashboard.latestAiPlan?.prioritizedTasks.isEmpty ?? true) {
                             topActionsCard
+                        } else if let tasks = store.dashboard.latestAiPlan?.prioritizedTasks, !tasks.isEmpty {
+                            aiTasksCard(tasks)
                         }
 
                         subjectsStatusSection
@@ -56,7 +44,7 @@ struct DashboardView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 88)
+                .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Сегодня")
@@ -64,7 +52,31 @@ struct DashboardView: View {
                 await store.refreshAllAndGeneratePlan()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        store.showInboxSheet = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("Вброс")
+
+                    if !store.changeEvents.isEmpty || store.unreadChangesCount > 0 {
+                        Button {
+                            showChangesSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                if store.unreadChangesCount > 0 {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: 3, y: -2)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("Что изменилось")
+                    }
+
                     Button {
                         Task { await store.refreshAllAndGeneratePlan() }
                     } label: {
@@ -75,7 +87,7 @@ struct DashboardView: View {
                         }
                     }
                     .disabled(store.isRefreshing)
-                    .accessibilityLabel("Обновить данные и план ИИ")
+                    .accessibilityLabel("Обновить всё")
                 }
             }
             .sheet(isPresented: $showChangesSheet) {
@@ -94,135 +106,125 @@ struct DashboardView: View {
         }
     }
 
-    private var changesStrip: some View {
-        Button {
-            showChangesSheet = true
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .foregroundStyle(store.unreadChangesCount > 0 ? Color.accentColor : .secondary)
-                Text(store.unreadChangesCount > 0 ? "Что изменилось (\(store.unreadChangesCount))" : "Что изменилось")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                Spacer()
-                if let latest = store.changeEvents.first {
-                    Text(latest.title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var summaryStrip: some View {
+    private var heroStatusCard: some View {
         let statuses = store.dashboard.subjectStatuses
-        let burningCount = statuses.filter { $0.temperature == .burning }.count
-        let attentionCount = statuses.filter { $0.temperature == .attention }.count
-        let calmCount = statuses.filter { $0.temperature == .calm }.count
+        let burning = statuses.filter { $0.temperature == .burning }
+        let attention = statuses.filter { $0.temperature == .attention }
+        let headline: String = {
+            if statuses.isEmpty && !store.dashboard.completedSubjects.isEmpty { return "Все курсы сданы" }
+            if burning.count == 1 { return "Срочно: \(burning[0].subject.name)" }
+            if burning.count > 1 { return "Срочно: \(pluralCoursesRu(burning.count))" }
+            if attention.count == 1 { return "Скоро: \(attention[0].subject.name)" }
+            if attention.count > 1 { return "Скоро: \(pluralCoursesRu(attention.count))" }
+            return "Всё спокойно"
+        }()
+        let accent: Color = !burning.isEmpty ? OmniCalmPalette.urgent : (!attention.isEmpty ? OmniCalmPalette.soon : OmniCalmPalette.calm)
+        let plan = store.dashboard.latestAiPlan
+        let fallbackNote = burning.first?.statusNote ?? attention.first?.statusNote ?? ""
+        let lead = (plan?.executiveSummary.isEmpty == false ? plan?.executiveSummary : nil) ?? fallbackNote
+        let hasDetails = !lead.isEmpty || !(plan?.weakSpots.isEmpty ?? true) || !(plan?.tacticalAdvice.isEmpty ?? true)
 
-        return HStack(spacing: 10) {
-            SummaryMetricPill(title: "Срочно", count: burningCount, tint: burningCount > 0 ? OmniCalmPalette.urgent : .secondary, icon: "flame.fill")
-            SummaryMetricPill(title: "Скоро", count: attentionCount, tint: attentionCount > 0 ? OmniCalmPalette.soon : .secondary, icon: "clock.fill")
-            SummaryMetricPill(title: "Спокойно", count: calmCount, tint: OmniCalmPalette.calm, icon: "checkmark.seal.fill")
-        }
-    }
-
-    private var generatePlanPromptCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Стратегия дня от ИИ", systemImage: "sparkles")
-                .font(.headline)
-            Text("Нажмите кнопку обновления справа сверху или запустите анализ прямо сейчас — ИИ учтёт таблицы, дедлайны, Telegram и ваши вбросы.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Button {
-                guard !isGeneratingPlan else { return }
-                isGeneratingPlan = true
-                Task {
-                    defer { isGeneratingPlan = false }
-                    await store.runAction { try await store.bridge.generateAiPlan(force: true) }
-                }
-            } label: {
-                if isGeneratingPlan {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Label("Сгенерировать план", systemImage: "sparkles")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .disabled(isGeneratingPlan)
-            .omniProminentButtonStyle()
-        }
-        .omniContentCard()
-    }
-
-    private func aiPlanCard(_ plan: AiStudyPlan) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Фокус дня", systemImage: "sparkles")
-                    .font(.headline)
-                    .foregroundStyle(Color.accentColor)
-                Spacer()
-                if store.dashboard.isAiPlanStale {
-                    Text("Обновились данные")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.orange.opacity(0.14), in: Capsule())
-                }
-            }
-
-            if !plan.executiveSummary.isEmpty {
-                Text(plan.executiveSummary)
-                    .font(.subheadline)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(headline)
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(.primary)
-            }
-
-            if !plan.prioritizedTasks.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Приоритетные шаги")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                    ForEach(Array(plan.prioritizedTasks.prefix(4).enumerated()), id: \.offset) { _, task in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "arrow.right.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.top, 3)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(task.subjectName): \(task.taskTitle)")
-                                    .font(.subheadline.weight(.medium))
-                                if !task.rationale.isEmpty {
-                                    Text(task.rationale)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if plan == nil || store.dashboard.isAiPlanStale {
+                    Button {
+                        guard !isGeneratingPlan else { return }
+                        isGeneratingPlan = true
+                        Task {
+                            defer { isGeneratingPlan = false }
+                            await store.runAction { try await store.bridge.generateAiPlan(force: true) }
+                        }
+                    } label: {
+                        if isGeneratingPlan {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(plan == nil ? "Собрать" : "Обновить", systemImage: "sparkles")
+                                .font(.caption.weight(.semibold))
                         }
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(isGeneratingPlan)
+                }
+                if hasDetails {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .rotationEffect(.degrees(expandHeroDetails ? 180 : 0))
                 }
             }
-
-            if !plan.tacticalAdvice.isEmpty {
-                Divider()
+            if expandHeroDetails && hasDetails {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(plan.tacticalAdvice.prefix(3).enumerated()), id: \.offset) { _, tip in
-                        Text("• \(tip)")
+                    if !lead.isEmpty {
+                        Text(lead)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(Array((plan?.weakSpots ?? []).prefix(3).enumerated()), id: \.offset) { _, w in
+                        Text("• \(w)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(Array((plan?.tacticalAdvice ?? []).prefix(2).enumerated()), id: \.offset) { _, tip in
+                        Text("→ \(tip)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .padding(.top, 2)
+            }
+        }
+        .omniContentCard()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if hasDetails {
+                withAnimation(.spring(duration: 0.28)) {
+                    expandHeroDetails.toggle()
+                }
+            }
+        }
+    }
+
+    private func aiTasksCard(_ tasks: [PrioritizedTask]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Сейчас")
+                .font(.headline)
+            ForEach(Array(tasks.prefix(3).enumerated()), id: \.offset) { _, task in
+                Button {
+                    if let target = store.dashboard.subjectStatuses.first(where: { $0.subject.name == task.subjectName })?.subject {
+                        navSubject = target
+                        showNavSubject = true
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(task.taskTitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            Text(task.subjectName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        let hint = task.dueHint.isEmpty ? task.effort : task.dueHint
+                        if !hint.isEmpty {
+                            Text(hint)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(task.priority.caseInsensitiveCompare("CRITICAL") == .orderedSame ? OmniCalmPalette.urgent : .secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
             }
         }
         .omniContentCard()
@@ -271,59 +273,46 @@ struct DashboardView: View {
 
     private var subjectsStatusSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Курсы")
-                .font(.headline)
-                .padding(.horizontal, 4)
+            if !store.dashboard.subjectStatuses.isEmpty {
+                Text("Курсы")
+                    .font(.headline)
+                    .padding(.horizontal, 4)
+            }
 
             ForEach(store.dashboard.subjectStatuses, id: \.subject.id) { status in
                 NavigationLink {
                     SubjectDetailView(subject: status.subject)
                 } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .center, spacing: 10) {
-                            Circle()
-                                .fill(OmniDateFormat.colorFromHex(status.subject.colorHex))
-                                .frame(width: 10, height: 10)
+                    HStack(alignment: .center, spacing: 10) {
+                        Circle()
+                            .fill(OmniDateFormat.colorFromHex(status.subject.colorHex))
+                            .frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(status.subject.name)
                                 .font(.headline)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Spacer()
+                            if status.temperature != .calm && !status.statusNote.isEmpty {
+                                Text(status.statusNote)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 3) {
+                            if let grade = status.primaryGradeSummary, let score = grade.studentScore {
+                                let fmt: (Double) -> String = { v in
+                                    v.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", v) : String(format: "%.1f", v)
+                                }
+                                let maxStr = grade.maxScore.map { "/\(fmt($0.doubleValue))" } ?? ""
+                                Text("\(fmt(score.doubleValue))\(maxStr)")
+                                    .font(.subheadline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.primary)
+                            }
                             if status.temperature != .calm {
                                 TemperatureBadge(temperature: status.temperature)
                             }
-                        }
-
-                        if !status.statusNote.isEmpty {
-                            Text(status.statusNote)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-
-                        HStack(spacing: 12) {
-                            if let grade = status.primaryGradeSummary, let score = grade.studentScore {
-                                let maxStr = grade.maxScore.map { "/\(String(format: "%.0f", $0.doubleValue))" } ?? ""
-                                Label("\(String(format: "%.1f", score.doubleValue))\(maxStr)", systemImage: "chart.bar.fill")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                            }
-                            if let examDays = status.examDaysRemaining {
-                                let days = examDays.intValue
-                                if days == 0 {
-                                    Label("Экз. сегодня", systemImage: "calendar")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.red)
-                                } else if days > 0 {
-                                    Label("Экз. через \(days) дн.", systemImage: "calendar")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
                         }
                     }
                     .omniContentCard()
@@ -332,30 +321,20 @@ struct DashboardView: View {
             }
         }
     }
-}
 
-private struct SummaryMetricPill: View {
-    let title: String
-    let count: Int
-    let tint: Color
-    let icon: String
-
-    var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.caption)
-                    .foregroundStyle(tint)
-                Text("\(count)")
-                    .font(.title3.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.primary)
-            }
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    private func pluralCoursesRu(_ n: Int) -> String {
+        let mod100 = n % 100
+        let mod10 = n % 10
+        let word: String
+        if (11...14).contains(mod100) {
+            word = "курсов"
+        } else if mod10 == 1 {
+            word = "курс"
+        } else if (2...4).contains(mod10) {
+            word = "курса"
+        } else {
+            word = "курсов"
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        return "\(n) \(word)"
     }
 }

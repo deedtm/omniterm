@@ -69,7 +69,9 @@ class GitHubUpdateChecker(
                 packageExtension = platform.platformPackageExtension,
             )
         } catch (ex: Exception) {
-            AppResult.Failure(AppError.Network(ex.message ?: "Не удалось проверить обновления"))
+            AppResult.Failure(
+                AppError.Network(io.github.deedtm.omniterm.data.util.toFriendlyUserError(ex.message, "Не удалось проверить обновления")),
+            )
         }
     }
 
@@ -100,8 +102,8 @@ class GitHubUpdateChecker(
             packageExtension: String = ".apk",
         ): AppResult<AppUpdateInfo> {
             val dto = runCatching { dataJson.decodeFromString<GitHubReleaseDto>(rawJson) }
-                .getOrElse { ex ->
-                    return AppResult.Failure(AppError.Parse("Ошибка разбора ответа GitHub: ${ex.message}"))
+                .getOrElse {
+                    return AppResult.Failure(AppError.Parse("Не удалось разобрать ответ GitHub"))
                 }
             val latest = SemVerComparator.normalize(dto.tagName.ifBlank { dto.name })
             if (latest.isBlank()) {

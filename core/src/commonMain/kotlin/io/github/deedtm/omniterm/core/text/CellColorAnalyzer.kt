@@ -65,7 +65,7 @@ object CellColorAnalyzer {
                 hexRgb = norm,
                 healthScore = 0f,
                 band = ColorHealthBand.INFO_BLUE,
-                textDescriptionRu = "Инфо (синяя/голубая ячейка)",
+                textDescriptionRu = "Инфо",
             )
         }
 
@@ -81,15 +81,13 @@ object CellColorAnalyzer {
 
         val intensity = (0.55f + 0.45f * saturation).coerceIn(0.45f, 1.0f)
         val healthScore = (signedHue * intensity).coerceIn(-1f, 1f)
-        val pct = (healthScore * 100f).roundToInt()
-        val signedPct = if (pct > 0) "+$pct%" else "$pct%"
 
         val (band, desc) = when {
-            healthScore >= 0.60f -> ColorHealthBand.EXCELLENT_GREEN to "Отлично (насыщенно-зелёная, $signedPct)"
-            healthScore >= 0.22f -> ColorHealthBand.GOOD_GREEN to "Хорошо (светло-зелёная, $signedPct)"
-            healthScore > -0.22f -> ColorHealthBand.MIXED_YELLOW to "Погранично / средне (жёлтая, $signedPct)"
-            healthScore > -0.60f -> ColorHealthBand.WARNING_ORANGE to "Просадка / риск (оранжево-красная, $signedPct)"
-            else -> ColorHealthBand.CRITICAL_RED to "Критично / провал (красная, $signedPct)"
+            healthScore >= 0.60f -> ColorHealthBand.EXCELLENT_GREEN to "Отлично"
+            healthScore >= 0.22f -> ColorHealthBand.GOOD_GREEN to "Хорошо"
+            healthScore > -0.22f -> ColorHealthBand.MIXED_YELLOW to "Средне"
+            healthScore > -0.60f -> ColorHealthBand.WARNING_ORANGE to "Риск"
+            else -> ColorHealthBand.CRITICAL_RED to "Критично"
         }
 
         return CellColorAssessment(

@@ -35,13 +35,13 @@ final class VoiceDictationService {
 
         let speechAllowed = await Self.requestSpeechAuthorization()
         guard speechAllowed else {
-            errorMessage = "Разрешите распознавание речи в Настройках iOS"
+            errorMessage = "Разреши распознавание речи в Настройках iOS"
             return
         }
 
         let micAllowed = await AVAudioApplication.requestRecordPermission()
         guard micAllowed else {
-            errorMessage = "Разрешите доступ к микрофону в Настройках iOS"
+            errorMessage = "Разреши доступ к микрофону в Настройках iOS"
             return
         }
 

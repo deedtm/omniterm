@@ -7,15 +7,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -33,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -221,7 +221,7 @@ class RootViewModel(
                 val autoApply = autoApplyUpdates.value
                 val outcome = aiJobTracker.runWithKeepAlive(
                     label = "Разбор вброса",
-                    notifyTitle = "OmniTerm · вброс обработан",
+                    notifyTitle = "Вброс обработан",
                     summarize = { it.second },
                 ) {
                     when (val res = parseInboxWithAi(rawText, provider, modelId, attachments)) {
@@ -329,6 +329,7 @@ fun OmniTermRootUi(
     val sharedInbox by rootViewModel.sharedInboxState.collectAsStateWithLifecycle()
     val autoApply by rootViewModel.autoApplyUpdates.collectAsStateWithLifecycle()
     val availableUpdate by rootViewModel.availableUpdate.collectAsStateWithLifecycle()
+    val debugOverrides by io.github.deedtm.omniterm.presentation.debug.DebugUiPreviewBridge.overrides.collectAsStateWithLifecycle()
     var showGlobalLogs by remember { mutableStateOf(false) }
 
     LaunchedEffect(incomingPayload) {
@@ -386,11 +387,6 @@ fun OmniTermRootUi(
                 Triple(OmniTermRoute.Settings, "Настройки", Icons.Outlined.Settings),
             )
             val showBottomBar = currentRoute in topTabs.map { it.first.route }
-            val showGlobalInboxFab = currentRoute in listOf(
-                OmniTermRoute.Dashboard.route,
-                OmniTermRoute.Week.route,
-                OmniTermRoute.Subjects.route,
-            )
             val showAiBanner = currentRoute != OmniTermRoute.Onboarding.route
 
             fun navigateToTopTab(route: String) {
@@ -418,23 +414,11 @@ fun OmniTermRootUi(
 
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                floatingActionButton = {
-                    if (showGlobalInboxFab) {
-                        ExtendedFloatingActionButton(
-                            onClick = { rootViewModel.openBlankInbox() },
-                            shape = CircleShape,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                            text = { Text("Вброс", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) },
-                        )
-                    }
-                },
                 bottomBar = {
                     Column {
                         if (showAiBanner) {
                             GlobalAiStatusBanner(
-                                state = aiJobState,
+                                state = debugOverrides?.aiJobState ?: aiJobState,
                                 onCancel = rootViewModel::cancelAiJob,
                                 onDismiss = rootViewModel::dismissAiBanner,
                                 onOpenLogs = { showGlobalLogs = true },
@@ -494,6 +478,7 @@ fun OmniTermRootUi(
                                 navController.navigate(OmniTermRoute.SubjectDetail.create(id))
                             },
                             onOpenSubjectsTab = { navigateToTopTab(OmniTermRoute.Subjects.route) },
+                            onOpenInbox = { rootViewModel.openBlankInbox() },
                         )
                     }
                     composable(OmniTermRoute.Week.route) {
@@ -501,6 +486,7 @@ fun OmniTermRootUi(
                             onOpenSubject = { id ->
                                 navController.navigate(OmniTermRoute.SubjectDetail.create(id))
                             },
+                            onOpenInbox = { rootViewModel.openBlankInbox() },
                         )
                     }
                     composable(OmniTermRoute.Subjects.route) {
@@ -508,6 +494,7 @@ fun OmniTermRootUi(
                             onOpenSubject = { id ->
                                 navController.navigate(OmniTermRoute.SubjectDetail.create(id))
                             },
+                            onOpenInbox = { rootViewModel.openBlankInbox() },
                         )
                     }
                     composable(
@@ -531,35 +518,41 @@ fun OmniTermRootUi(
                         onDismiss = { showGlobalLogs = false },
                     )
                 }
-                if (sharedInbox.isOpen) {
+                val debugInbox = debugOverrides?.inboxPreview
+                if (sharedInbox.isOpen || debugInbox?.open == true) {
                     InboxIntakeDialog(
-                        initialText = sharedInbox.initialText,
-                        initialAttachments = sharedInbox.initialAttachments,
+                        initialText = debugInbox?.rawText ?: sharedInbox.initialText,
+                        initialAttachments = debugInbox?.attachments ?: sharedInbox.initialAttachments,
                         hintTitle = sharedInbox.hintTitle,
-                        autoApply = autoApply,
-                        isParsing = sharedInbox.isParsing,
-                        parseError = sharedInbox.parseError,
-                        parseResult = sharedInbox.parseResult,
+                        autoApply = debugInbox?.autoApply ?: autoApply,
+                        isParsing = debugInbox?.isParsing ?: sharedInbox.isParsing,
+                        parseError = debugInbox?.parseError ?: sharedInbox.parseError,
+                        parseResult = debugInbox?.parseResult ?: sharedInbox.parseResult,
                         onParseWithAi = rootViewModel::parseSharedInbox,
                         onApplyProposals = rootViewModel::applySharedInbox,
-                        onDismiss = rootViewModel::dismissSharedInbox,
+                        onDismiss = {
+                            if (debugInbox != null) {
+                                io.github.deedtm.omniterm.presentation.debug.DebugUiPreviewBridge.clear()
+                            } else {
+                                rootViewModel.dismissSharedInbox()
+                            }
+                        },
                     )
                 }
-                availableUpdate?.let { upd ->
+                (debugOverrides?.availableUpdate ?: availableUpdate)?.let { upd ->
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = rootViewModel::dismissUpdateDialog,
-                        title = { Text("Доступно обновление v${upd.latestVersion}") },
+                        title = { Text("Обновление v${upd.latestVersion}") },
                         text = {
                             Column {
                                 Text(
-                                    text = "Текущая версия: v${upd.currentVersion}" +
-                                        (upd.matchedAbi?.let { " · APK для $it" }.orEmpty()),
+                                    text = "У тебя v${upd.currentVersion}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 if (upd.releaseNotes.isNotBlank()) {
                                     Text(
-                                        text = "\n${upd.releaseNotes.take(450)}",
+                                        text = "\n${upd.releaseNotes.take(280)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

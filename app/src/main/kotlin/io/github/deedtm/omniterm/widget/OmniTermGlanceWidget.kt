@@ -75,7 +75,7 @@ class OmniTermGlanceWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun ResponsiveWidgetContent(
+internal fun ResponsiveWidgetContent(
     context: Context,
     snapshot: WidgetSnapshot,
     todayEpochDay: Long,
@@ -283,7 +283,7 @@ private fun StripWidgetView(
                 )
                 if (showSubject) {
                     Text(
-                        text = "Ближайших дедлайнов нет",
+                        text = "Дедлайнов нет",
                         style = TextStyle(
                             color = GlanceTheme.colors.onSurfaceVariant,
                             fontSize = 12.sp,
@@ -352,31 +352,37 @@ private fun CompactSquareWidgetView(
         Spacer(modifier = GlanceModifier.height(8.dp))
 
         if (snapshot.topDeadlines.isNotEmpty()) {
+            val first = snapshot.topDeadlines.first()
+            val extra = snapshot.topDeadlines.size - 1
             Column(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
-                snapshot.topDeadlines.take(maxDeadlines).forEachIndexed { idx, dl ->
-                    Box(
-                        modifier = GlanceModifier
-                            .defaultWeight()
-                            .fillMaxWidth()
-                            .padding(top = if (idx > 0) 6.dp else 0.dp),
-                    ) {
-                        DeadlineCard(
-                            context = context,
-                            item = dl,
-                            todayEpochDay = todayEpochDay,
-                            showSubject = false,
-                            compact = true,
-                            ultraShortDue = true,
-                        )
-                    }
+                Box(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
+                    DeadlineCard(
+                        context = context,
+                        item = first,
+                        todayEpochDay = todayEpochDay,
+                        showSubject = true,
+                        compact = true,
+                        ultraShortDue = true,
+                    )
+                }
+                if (extra > 0) {
+                    Spacer(modifier = GlanceModifier.height(4.dp))
+                    Text(
+                        text = "+$extra ещё",
+                        style = TextStyle(
+                            color = GlanceTheme.colors.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
         } else {
             EmptyCalmCard(
-                headline = "Всё ровно",
-                subtitle = "Свободно на сегодня",
+                headline = "Дедлайнов нет",
+                subtitle = "",
                 intent = openWeek,
-                modifier = GlanceModifier.defaultWeight(),
             )
         }
     }
@@ -461,25 +467,27 @@ private fun MediumWidgetView(
                 }
             }
             snapshot.topSubjects.isNotEmpty() -> {
-                Column(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
+                Column(modifier = GlanceModifier.fillMaxWidth()) {
                     snapshot.topSubjects.take(2).forEachIndexed { idx, subj ->
-                        Box(
-                            modifier = GlanceModifier
-                                .defaultWeight()
-                                .fillMaxWidth()
-                                .padding(top = if (idx > 0) 6.dp else 0.dp),
-                        ) {
-                            SubjectPulseRow(context = context, subject = subj)
-                        }
+                        if (idx > 0) Spacer(modifier = GlanceModifier.height(6.dp))
+                        SubjectPulseRow(context = context, subject = subj)
                     }
+                    Text(
+                        text = "Дедлайнов нет",
+                        modifier = GlanceModifier.padding(top = 6.dp, start = 2.dp),
+                        style = TextStyle(
+                            color = GlanceTheme.colors.onSurfaceVariant,
+                            fontSize = 11.sp,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
             else -> {
                 EmptyCalmCard(
-                    headline = "Ближайших дедлайнов нет",
-                    subtitle = "Можно спокойно отдохнуть или закинуть заметку во «Вброс»",
+                    headline = "Всё спокойно",
+                    subtitle = "Дедлайнов нет",
                     intent = openWeek,
-                    modifier = GlanceModifier.defaultWeight(),
                 )
             }
         }
@@ -563,25 +571,27 @@ private fun LargeWidgetView(
                 }
             }
             snapshot.topSubjects.isNotEmpty() -> {
-                Column(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
+                Column(modifier = GlanceModifier.fillMaxWidth()) {
                     snapshot.topSubjects.take(3).forEachIndexed { idx, subj ->
-                        Box(
-                            modifier = GlanceModifier
-                                .defaultWeight()
-                                .fillMaxWidth()
-                                .padding(top = if (idx > 0) 6.dp else 0.dp),
-                        ) {
-                            SubjectPulseRow(context = context, subject = subj)
-                        }
+                        if (idx > 0) Spacer(modifier = GlanceModifier.height(6.dp))
+                        SubjectPulseRow(context = context, subject = subj)
                     }
+                    Text(
+                        text = "Дедлайнов нет",
+                        modifier = GlanceModifier.padding(top = 8.dp, start = 2.dp),
+                        style = TextStyle(
+                            color = GlanceTheme.colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
             else -> {
                 EmptyCalmCard(
-                    headline = "Дедлайнов нет",
-                    subtitle = "Всё под контролем — ближайшие дни свободны",
+                    headline = "Всё спокойно",
+                    subtitle = "Дедлайнов нет",
                     intent = openWeek,
-                    modifier = GlanceModifier.defaultWeight(),
                 )
             }
         }
@@ -675,11 +685,11 @@ private fun SubjectPulseRow(
     val openSubj = subjectIntent(context, subject.id)
     Row(
         modifier = GlanceModifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .background(GlanceTheme.colors.surfaceVariant)
             .cornerRadius(14.dp)
             .clickable(actionStartActivity(openSubj))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -702,7 +712,7 @@ private fun SubjectPulseRow(
         )
         Spacer(modifier = GlanceModifier.width(8.dp))
         Text(
-            text = subject.scoreText.ifBlank { subject.statusNote },
+            text = formatWidgetScore(subject.scoreText).ifBlank { subject.statusNote },
             style = TextStyle(
                 color = GlanceTheme.colors.onSurfaceVariant,
                 fontSize = 13.sp,
@@ -747,7 +757,7 @@ private fun SubjectMiniChip(
                 maxLines = 1,
             )
             Text(
-                text = subject.scoreText.ifBlank { temperatureLabelShort(subject.temperature) },
+                text = formatWidgetScore(subject.scoreText).ifBlank { temperatureLabelShort(subject.temperature) },
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurface,
                     fontSize = 12.sp,
@@ -784,15 +794,17 @@ private fun EmptyCalmCard(
             ),
             maxLines = 1,
         )
-        Spacer(modifier = GlanceModifier.height(2.dp))
-        Text(
-            text = subtitle,
-            style = TextStyle(
-                color = GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 12.sp,
-            ),
-            maxLines = 2,
-        )
+        if (subtitle.isNotBlank()) {
+            Spacer(modifier = GlanceModifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurfaceVariant,
+                    fontSize = 12.sp,
+                ),
+                maxLines = 2,
+            )
+        }
     }
 }
 
@@ -878,6 +890,12 @@ private fun safeSubjectColor(rawHex: Long): Color {
     return Color(withAlpha.toInt())
 }
 
+private fun formatWidgetScore(raw: String): String {
+    val t = raw.trim()
+    if (t.isEmpty()) return ""
+    return if (t.toDoubleOrNull() != null) "$t б." else t
+}
+
 private fun formatDueShort(dueEpochDay: Long, todayEpochDay: Long): String {
     val diff = (dueEpochDay - todayEpochDay).toInt()
     return when {
@@ -892,16 +910,28 @@ private fun formatDueTiny(dueEpochDay: Long, todayEpochDay: Long): String {
     val diff = (dueEpochDay - todayEpochDay).toInt()
     return when {
         diff < 0 -> "−${-diff}д"
-        diff == 0 -> "Сег"
-        diff == 1 -> "Зав"
+        diff == 0 -> "Сег."
+        diff == 1 -> "Зав."
         else -> "${diff}д"
     }
 }
 
 private fun compactHeadline(snapshot: WidgetSnapshot): String = when {
-    snapshot.urgentCount > 0 -> "Срочно: ${snapshot.urgentCount}"
-    snapshot.soonCount > 0 -> "Скоро: ${snapshot.soonCount}"
+    snapshot.urgentCount > 0 -> "Срочно: ${pluralCoursesRu(snapshot.urgentCount)}"
+    snapshot.soonCount > 0 -> "Скоро: ${pluralCoursesRu(snapshot.soonCount)}"
     else -> "Спокойно"
+}
+
+private fun pluralCoursesRu(n: Int): String {
+    val mod100 = n % 100
+    val mod10 = n % 10
+    val word = when {
+        mod100 in 11..14 -> "курсов"
+        mod10 == 1 -> "курс"
+        mod10 in 2..4 -> "курса"
+        else -> "курсов"
+    }
+    return "$n $word"
 }
 
 private fun temperatureLabelShort(temp: String): String = when (temp) {

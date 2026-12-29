@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -65,6 +68,7 @@ import kotlin.math.roundToInt
 fun DashboardScreen(
     onOpenSubject: (String) -> Unit,
     onOpenSubjectsTab: () -> Unit,
+    onOpenInbox: () -> Unit = {},
     viewModel: DashboardViewModel = koinViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,23 +93,44 @@ fun DashboardScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 title = {
-                    Column {
-                        Text(
-                            text = "Сегодня",
-                            style = MaterialTheme.typography.headlineMedium,
-                        )
-                        dash.profile.groupCode.takeIf { it.isNotBlank() }?.let { grp ->
-                            Text(
-                                text = grp,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Сегодня",
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
                 },
                 actions = {
+                    if (uiState.changeEvents.isNotEmpty() || uiState.unreadChangesCount > 0) {
+                        IconButton(
+                            onClick = {
+                                showChangesSheet = true
+                                if (uiState.unreadChangesCount > 0) viewModel.markAllChangesRead()
+                            },
+                        ) {
+                            if (uiState.unreadChangesCount > 0) {
+                                androidx.compose.material3.BadgedBox(
+                                    badge = {
+                                        androidx.compose.material3.Badge()
+                                    },
+                                ) {
+                                    Icon(Icons.Outlined.History, contentDescription = "Что изменилось")
+                                }
+                            } else {
+                                Icon(Icons.Outlined.History, contentDescription = "Что изменилось")
+                            }
+                        }
+                    }
+                    FilledTonalIconButton(
+                        onClick = onOpenInbox,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "Вброс",
+                        )
+                    }
                     FilledTonalIconButton(
                         onClick = viewModel::syncAllData,
                         enabled = !uiState.isSyncing && !uiState.isAiBusy,
@@ -115,7 +140,7 @@ fun DashboardScreen(
                         } else {
                             Icon(
                                 Icons.Outlined.Refresh,
-                                contentDescription = "Обновить источники, Telegram и план ИИ",
+                                contentDescription = "Обновить всё",
                             )
                         }
                     }
@@ -128,15 +153,15 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (dash.subjects.isEmpty()) {
                 item(key = "empty_start") {
                     EmptyStateCard(
-                        title = "Настрой семестр за 30 секунд",
-                        subtitle = "Нажми «Вброс» и кинь скриншот расписания, файл .ics/.xlsx или просто перечисли курсы с правилами — ИИ сам всё создаст.",
-                        actionLabel = "Настроить через ИИ",
+                        title = "Добавь курсы",
+                        subtitle = "Отправь расписание или список курсов во вброс",
+                        actionLabel = "Открыть вброс",
                         onAction = viewModel::openSemesterSetup,
                     )
                 }
@@ -160,37 +185,62 @@ fun DashboardScreen(
                 else -> "Всё спокойно"
             }
             val latestPlan = dash.latestAiPlan
-            val heroSummary = when {
-                latestPlan != null && latestPlan.executiveSummary.isNotBlank() -> latestPlan.executiveSummary
+            val hasAiDetails = latestPlan != null && (
+                latestPlan.executiveSummary.isNotBlank() ||
+                    latestPlan.weakSpots.isNotEmpty() ||
+                    latestPlan.tacticalAdvice.isNotEmpty()
+                )
+            val fallbackReason = when {
                 burningList.isNotEmpty() -> burningList.first().statusNote
                 attentionList.isNotEmpty() -> attentionList.first().statusNote
-                else -> "Срочных проблем нет. Можно обновить данные или пересчитать план ИИ."
+                else -> ""
             }
-            val hasAdvice = latestPlan != null && (latestPlan.weakSpots.isNotEmpty() || latestPlan.tacticalAdvice.isNotEmpty())
-            val badgeText = when {
-                hasAdvice && !expandHeroDetails -> "Сводка ИИ · подробнее"
-                hasAdvice && expandHeroDetails -> "Сводка ИИ · скрыть"
-                else -> "Статус семестра"
-            }
+            val heroExpandable = hasAiDetails || fallbackReason.isNotBlank()
 
             item(key = "hero_status") {
                 ExpressiveHeroStatusCard(
                     temperature = heroTemp,
                     headline = heroHeadline,
-                    summary = heroSummary,
-                    badgeText = badgeText,
-                    onClick = if (hasAdvice) ({ expandHeroDetails = !expandHeroDetails }) else null,
-                    expandedContent = if (hasAdvice) {
+                    summary = "",
+                    badgeText = "",
+                    showExpandIndicator = heroExpandable,
+                    isExpanded = expandHeroDetails,
+                    onClick = if (heroExpandable) ({ expandHeroDetails = !expandHeroDetails }) else null,
+                    trailingAction = if (dash.isAiPlanStale || latestPlan == null) {
+                        {
+                            androidx.compose.material3.TextButton(
+                                onClick = { viewModel.refreshAiPriorities() },
+                                enabled = !uiState.isAiBusy,
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (latestPlan == null) "Собрать" else "Обновить",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    } else null,
+                    expandedContent = if (heroExpandable) {
                         {
                             AnimatedVisibility(visible = expandHeroDetails) {
                                 Column(
                                     modifier = Modifier.padding(top = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    latestPlan.weakSpots.take(3).forEach { w ->
+                                    val lead = latestPlan?.executiveSummary?.takeIf { it.isNotBlank() } ?: fallbackReason
+                                    if (lead.isNotBlank()) {
+                                        Text(
+                                            text = lead,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                        )
+                                    }
+                                    latestPlan?.weakSpots.orEmpty().take(3).forEach { w ->
                                         Text("• $w", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    latestPlan.tacticalAdvice.take(3).forEach { a ->
+                                    latestPlan?.tacticalAdvice.orEmpty().take(2).forEach { a ->
                                         Text("→ $a", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
@@ -202,70 +252,10 @@ fun DashboardScreen(
                 )
             }
 
-            if (dash.isAiPlanStale) {
-                item(key = "stale_chip_action") {
-                    FilledTonalButton(
-                        onClick = { viewModel.refreshAiPriorities() },
-                        enabled = !uiState.isAiBusy,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Пересчитать план по новым данным", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            if (uiState.changeEvents.isNotEmpty()) {
-                item(key = "whats_changed_strip") {
-                    val latest = uiState.changeEvents.first()
-                    val unread = uiState.unreadChangesCount
-                    Surface(
-                        onClick = {
-                            showChangesSheet = true
-                            if (unread > 0) viewModel.markAllChangesRead()
-                        },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = if (unread > 0) "Что изменилось ($unread)" else "Что изменилось",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "${latest.subjectName}: ${latest.title}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Все →",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
-            }
-
             // 2. Top focus actions (minimalist: max 3 by default, expandable)
             val aiTasks = latestPlan?.prioritizedTasks.orEmpty()
             val todayEpoch = LocalDate.now().toEpochDay()
             val upcomingDates = dash.topActionItems.take(3)
-            val totalFocusCount = aiTasks.size + if (aiTasks.isEmpty()) upcomingDates.size else 0
 
             if (aiTasks.isNotEmpty() || upcomingDates.isNotEmpty()) {
                 item(key = "sec_now") {
@@ -410,71 +400,38 @@ fun DashboardScreen(
                         }
                     }
                 }
-            } else if (totalFocusCount == 0) {
-                item(key = "build_plan_cta") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Собрать план с ИИ", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "Разложит приоритеты по таблицам, ТГ и вбросам",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            FilledTonalButton(
-                                onClick = { viewModel.refreshAiPriorities() },
-                                enabled = !uiState.isAiBusy,
-                                shape = CircleShape,
-                            ) {
-                                Text("Собрать", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
             }
 
             // 3. Minimalist Subject List (2 lines max per card — details live inside the Subject screen!)
-            item(key = "sec_subjects") {
-                SectionHeader(
-                    title = "Курсы",
-                    actionLabel = "Все",
-                    onAction = onOpenSubjectsTab,
-                )
+            if (dash.subjectStatuses.isNotEmpty()) {
+                item(key = "sec_subjects") {
+                    SectionHeader(
+                        title = "Курсы",
+                        actionLabel = "Все",
+                        onAction = onOpenSubjectsTab,
+                    )
+                }
             }
 
             itemsIndexed(dash.subjectStatuses, key = { _, st -> st.subject.id }) { idx, status ->
                 val subject = status.subject
                 val grade = status.primaryGradeSummary
-                val scoreBit = when {
-                    grade == null -> null
+                val scoreText = when {
+                    grade == null -> if (subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) "Зачёт" else ""
                     grade.usesColorBasedGrading && grade.overallColorText.isNotBlank() -> grade.overallColorText
                     grade.studentScore != null -> {
-                        val scoreVal = grade.studentScore ?: 0.0
-                        val sStr = formatShortNum(scoreVal)
+                        val sStr = formatShortNum(grade.studentScore ?: 0.0)
                         val mStr = grade.maxScore?.let { "/${formatShortNum(it)}" }.orEmpty()
-                        val medStr = grade.groupMedian?.let { " (мед. ${formatShortNum(it)})" }.orEmpty()
-                        "$sStr$mStr б.$medStr"
+                        "$sStr$mStr"
                     }
                     grade.gradeLabel.isNotBlank() -> grade.gradeLabel
-                    else -> null
+                    else -> ""
                 }
-                val subtitle = listOfNotNull(
-                    scoreBit,
-                    status.statusNote.takeIf { it.isNotBlank() },
-                    if (scoreBit == null && status.statusNote.isBlank() && subject.effectiveAssessmentFormat == AssessmentFormat.PASS_FAIL) "Зачёт" else null,
-                ).joinToString(" · ")
+                val factNote = if (status.temperature != CourseTemperature.CALM) {
+                    status.statusNote.takeIf { it.isNotBlank() }.orEmpty()
+                } else {
+                    ""
+                }
                 val (badgeBg, badgeFg) = when (idx % 3) {
                     0 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
                     1 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
@@ -504,36 +461,39 @@ fun DashboardScreen(
                         )
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Text(
+                                text = subject.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (factNote.isNotBlank()) {
                                 Text(
-                                    text = subject.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                val showPill = status.temperature != CourseTemperature.CALM ||
-                                    status.temperatureSource == TemperatureSource.MANUAL
-                                if (showPill) {
-                                    Spacer(Modifier.width(8.dp))
-                                    val srcTag = if (status.temperatureSource == TemperatureSource.MANUAL) "ручн." else ""
-                                    TemperaturePill(temperature = status.temperature, sourceTag = srcTag)
-                                }
-                            }
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
+                                    text = factNote,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (scoreText.isNotBlank()) {
+                                Text(
+                                    text = scoreText,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (status.temperature != CourseTemperature.CALM) {
+                                TemperaturePill(temperature = status.temperature)
                             }
                         }
                     }

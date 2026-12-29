@@ -5,7 +5,9 @@ import android.content.Intent
 import android.provider.CalendarContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,13 +28,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -78,6 +85,7 @@ private val DOW_SHORT = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "
 @Composable
 fun WeekCalendarScreen(
     onOpenSubject: (String) -> Unit,
+    onOpenInbox: () -> Unit = {},
     viewModel: WeekCalendarViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -91,6 +99,7 @@ fun WeekCalendarScreen(
         mutableIntStateOf(if (state.weeks.size > 1) 1 else 0)
     }
     var showTermEndPicker by remember { mutableStateOf(false) }
+    var showWeekMenu by remember { mutableStateOf(false) }
     val selectedWeek = state.weeks.getOrNull(selectedWeekIdx.coerceIn(0, (state.weeks.size - 1).coerceAtLeast(0)))
 
     val saveIcsLauncher = rememberLauncherForActivityResult(
@@ -141,21 +150,42 @@ fun WeekCalendarScreen(
                 },
                 actions = {
                     FilledTonalIconButton(
-                        onClick = { showTermEndPicker = true },
+                        onClick = onOpenInbox,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
                     ) {
                         Icon(
-                            Icons.Outlined.CalendarMonth,
-                            contentDescription = "Конец семестра (начало сессии)",
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = "Вброс",
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    FilledTonalIconButton(
-                        onClick = { saveIcsLauncher.launch("omniterm-schedule.ics") },
-                    ) {
-                        Icon(
-                            Icons.Outlined.FileDownload,
-                            contentDescription = "Экспорт расписания в .ics",
-                        )
+                    Box {
+                        FilledTonalIconButton(onClick = { showWeekMenu = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Действия")
+                        }
+                        DropdownMenu(
+                            expanded = showWeekMenu,
+                            onDismissRequest = { showWeekMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Конец семестра") },
+                                leadingIcon = { Icon(Icons.Outlined.CalendarMonth, contentDescription = null) },
+                                onClick = {
+                                    showWeekMenu = false
+                                    showTermEndPicker = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Экспорт .ics") },
+                                leadingIcon = { Icon(Icons.Outlined.FileDownload, contentDescription = null) },
+                                onClick = {
+                                    showWeekMenu = false
+                                    saveIcsLauncher.launch("omniterm-schedule.ics")
+                                },
+                            )
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                 },
@@ -166,55 +196,46 @@ fun WeekCalendarScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.weeks.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        title = "Календарь пуст",
-                        subtitle = "Добавьте даты экзаменов или дедлайнов в курсах — здесь появится нагрузка по неделям.",
+                        title = "Сроков пока нет",
+                        subtitle = "Добавь дедлайны или экзамены в курсах",
                     )
                 }
                 return@LazyColumn
             }
 
-            item(key = "term_end_pill") {
-                val termEnd = state.termEndEpochDay
-                val isSession = termEnd != null && state.todayEpochDay > termEnd
-                Surface(
-                    onClick = { showTermEndPicker = true },
-                    shape = CircleShape,
-                    color = if (isSession) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = if (isSession) {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            state.termEndEpochDay?.let { termEnd ->
+                item(key = "term_end_pill") {
+                    val isSession = state.todayEpochDay > termEnd
+                    Surface(
+                        onClick = { showTermEndPicker = true },
+                        shape = CircleShape,
+                        color = if (isSession) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (isSession) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CalendarMonth,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
                         Text(
-                            text = when {
-                                termEnd == null -> "Задать конец семестра"
-                                isSession -> "Сессия (с ${DateTimeUtils.formatRuDate(termEnd)}) · окна скрыты"
-                                else -> "Учёба до ${DateTimeUtils.formatRuDate(termEnd)}"
+                            text = if (isSession) {
+                                "Сессия с ${DateTimeUtils.formatRuDate(termEnd)}"
+                            } else {
+                                "Учёба до ${DateTimeUtils.formatRuDate(termEnd)}"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
                 }
@@ -247,18 +268,19 @@ fun WeekCalendarScreen(
                             ) {
                                 Text(
                                     text = if (state.todayEpochDay in wk.weekStartEpochDay..wk.weekEndEpochDay) {
-                                        "Эта нед."
+                                        "Эта"
                                     } else {
-                                        DateTimeUtils.formatRuDate(wk.weekStartEpochDay)
+                                        DateTimeUtils.formatRuDate(wk.weekStartEpochDay).take(5)
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                                 Text(
-                                    text = if (wk.actionableCount == 0) "тихо" else pluralTasksRu(wk.actionableCount),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (wk.actionableCount == 0) "·" else "${wk.actionableCount}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -280,30 +302,13 @@ fun WeekCalendarScreen(
                 val warning = wk.warningNote
                 if (!warning.isNullOrBlank()) {
                     item(key = "overload_banner") {
-                        val (fg, bg) = if (wk.level == OverloadLevel.OVERLOAD) {
-                            sem.critical to sem.criticalContainer
-                        } else {
-                            sem.behind to sem.behindContainer
-                        }
-                        Surface(
-                            color = bg,
-                            contentColor = fg,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(Icons.Outlined.CalendarMonth, contentDescription = null)
-                                Text(
-                                    text = warning,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
+                        val fg = if (wk.level == OverloadLevel.OVERLOAD) sem.critical else sem.behind
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = fg,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
                     }
                 }
 
@@ -311,8 +316,8 @@ fun WeekCalendarScreen(
                 if (nonEmptyDays.isEmpty()) {
                     item(key = "quiet_week") {
                         EmptyStateCard(
-                            title = "Спокойная неделя",
-                            subtitle = "На выбранной неделе нет срочных дедлайнов и экзаменов.",
+                            title = "Свободная неделя",
+                            subtitle = "",
                         )
                     }
                 } else {
@@ -384,6 +389,7 @@ fun WeekCalendarScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ScheduleAgendaRow(
     item: CalendarScheduleItem,
@@ -392,60 +398,102 @@ private fun ScheduleAgendaRow(
 ) {
     val sem = LocalSemanticColors.current
     val isSubmission = item.kind == CalendarEventKind.SUBMISSION_WINDOW
-    Surface(
-        onClick = onOpenSubject,
-        color = if (isSubmission) {
-            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    var showMenu by remember { mutableStateOf(false) }
+
+    if (isSubmission) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = if (isSubmission) 8.dp else 12.dp),
+                .combinedClickable(onClick = onOpenSubject)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(Color(item.subjectColorHex)),
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = item.title,
-                    style = if (isSubmission) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
-                    color = if (item.isDone) sem.completed else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Text(
+                text = "Сдача: ${item.subjectName}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .combinedClickable(
+                    onClick = onOpenSubject,
+                    onLongClick = { showMenu = true },
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(item.subjectColorHex)),
                 )
-                val subtitle = buildList {
-                    add(item.subjectName)
-                    if (!isSubmission) add(item.kind.labelRu)
-                    if (item.hasLatePenalty && !isSubmission) add("штраф")
-                    if (item.isDone) add("сдано")
-                }.joinToString(" · ")
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (!isSubmission) {
-                IconButton(onClick = onAddToCalendar) {
-                    Icon(
-                        imageVector = Icons.Outlined.EventAvailable,
-                        contentDescription = "Добавить в календарь",
-                        tint = MaterialTheme.colorScheme.primary,
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (item.isDone) sem.completed else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitle = buildList {
+                        add(item.subjectName)
+                        if (item.hasLatePenalty) add("штраф")
+                        if (item.isDone) add("сдано")
+                    }.joinToString(" · ")
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+        }
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Открыть курс") },
+                leadingIcon = { Icon(Icons.Outlined.Book, contentDescription = null) },
+                onClick = {
+                    showMenu = false
+                    onOpenSubject()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("В календарь") },
+                leadingIcon = { Icon(Icons.Outlined.CalendarMonth, contentDescription = null) },
+                onClick = {
+                    showMenu = false
+                    onAddToCalendar()
+                },
+            )
         }
     }
 }

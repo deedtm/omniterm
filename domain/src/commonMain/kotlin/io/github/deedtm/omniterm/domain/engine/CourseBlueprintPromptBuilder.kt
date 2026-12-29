@@ -110,7 +110,7 @@ object CourseBlueprintPromptBuilder {
 
         val user = buildString {
             if (todayIsoDate.isNotBlank()) appendLine("Сегодня: $todayIsoDate")
-            appendLine("Предмет: ${subject.name} | Текущий формат: ${subject.displayTargetLabel} | Важность: ${subject.rules.importance.labelRu}")
+            appendLine("Курс: ${subject.name} | Текущий формат: ${subject.displayTargetLabel} | Важность: ${subject.rules.importance.labelRu}")
             subject.examEpochDay?.let { epoch ->
                 appendLine("Дата экзамена/зачёта: ${DateTimeUtils.formatIsoDate(epoch)}")
             }

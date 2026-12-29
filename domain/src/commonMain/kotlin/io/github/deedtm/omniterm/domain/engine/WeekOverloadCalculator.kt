@@ -89,14 +89,14 @@ object WeekOverloadCalculator {
                 peakDay != null && peakCount >= 3 -> {
                     val dowLabel = shortDayNames.getOrElse(peakDay.isoDayOfWeek - 1) { "" }
                     val sdachiWord = pluralRu(peakCount, "сдача", "сдачи", "сдач")
-                    "Нагруженная неделя: пик в $dowLabel ($peakCount $sdachiWord) — начни заранее"
+                    "Пик в $dowLabel · $peakCount $sdachiWord"
                 }
                 level == OverloadLevel.OVERLOAD -> {
                     val deadlineWord = pluralRu(actionableCount, "дедлайн", "дедлайна", "дедлайнов")
-                    "Плотная неделя: $actionableCount $deadlineWord, лучше распределить заранее"
+                    "Плотная неделя · $actionableCount $deadlineWord"
                 }
                 level == OverloadLevel.HEAVY && hasExam ->
-                    "Экзаменационная неделя: лучше разгрузить остальные задачи"
+                    "Неделя с экзаменом"
                 else -> null
             }
 

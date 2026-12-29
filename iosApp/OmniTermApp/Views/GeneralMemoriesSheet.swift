@@ -14,27 +14,13 @@ struct GeneralMemoriesSheet: View {
             Group {
                 if store.generalMemories.isEmpty {
                     ContentUnavailableView {
-                        Label("Нет общих заметок", systemImage: "bookmark")
-                    } description: {
-                        Text("Заметки и справки вне конкретных курсов появятся здесь после «Вброса».")
+                        Label("Заметок пока нет", systemImage: "bookmark")
                     }
                 } else {
                     List {
-                        Section {
-                            HStack(spacing: 12) {
-                                if !selectionMode {
-                                    Button("Выбрать") {
-                                        selectionMode = true
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .buttonStyle(.borderless)
-                                    Spacer()
-                                    Button("Очистить все", role: .destructive) {
-                                        confirmClearAll = true
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.borderless)
-                                } else {
+                        if selectionMode {
+                            Section {
+                                HStack(spacing: 12) {
                                     let allIds = Set(store.generalMemories.map { $0.id })
                                     let allSelected = !allIds.isEmpty && selectedIds.isSuperset(of: allIds)
                                     Button(allSelected ? "Снять все" : "Выбрать все") {
@@ -66,8 +52,8 @@ struct GeneralMemoriesSheet: View {
                                     .font(.caption)
                                     .buttonStyle(.borderless)
                                 }
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 2)
                         }
 
                         Section {
@@ -169,6 +155,24 @@ struct GeneralMemoriesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
+                }
+                if !store.generalMemories.isEmpty && !selectionMode {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button {
+                                selectionMode = true
+                            } label: {
+                                Label("Выбрать", systemImage: "checkmark.circle")
+                            }
+                            Button(role: .destructive) {
+                                confirmClearAll = true
+                            } label: {
+                                Label("Очистить все", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
                 }
             }
         }

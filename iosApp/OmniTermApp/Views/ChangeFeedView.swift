@@ -12,9 +12,7 @@ struct ChangeFeedView: View {
             Group {
                 if store.changeEvents.isEmpty {
                     ContentUnavailableView {
-                        Label("Пока без изменений", systemImage: "clock.badge.checkmark")
-                    } description: {
-                        Text("Здесь будут появляться обновления баллов, дедлайнов и заметок после синхронизации.")
+                        Label("Изменений пока нет", systemImage: "clock.badge.checkmark")
                     }
                 } else {
                     List {
@@ -78,12 +76,7 @@ struct ChangeFeedView: View {
                     Button("Закрыть") { dismiss() }
                 }
                 if !store.changeEvents.isEmpty {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button("Прочитано") {
-                            Task {
-                                await store.runAction { try await store.bridge.markAllChangesRead() }
-                            }
-                        }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button(role: .destructive) {
                             Task {
                                 await store.runAction { try await store.bridge.clearChangeEvents() }

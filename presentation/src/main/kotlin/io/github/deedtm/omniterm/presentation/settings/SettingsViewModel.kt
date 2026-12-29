@@ -315,7 +315,7 @@ class SettingsViewModel(
     fun restoreFromJson(jsonText: String) {
         viewModelScope.launch {
             when (val res = importBackup(jsonText)) {
-                is AppResult.Success -> _events.emit("Восстановлено предметов: ${res.value}")
+                is AppResult.Success -> _events.emit("Восстановлено курсов: ${res.value}")
                 is AppResult.Failure -> _events.emit(res.error.message)
             }
         }
@@ -353,7 +353,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             isTelegramBusy.value = true
             when (val res = telegramRepository.submitPhone(phone)) {
-                is AppResult.Success -> _events.emit("Запрос отправлен — проверьте чат «Telegram» или используйте QR")
+                is AppResult.Success -> _events.emit("Запрос отправлен — проверь чат «Telegram» или используй QR")
                 is AppResult.Failure -> _events.emit(res.error.message)
             }
             isTelegramBusy.value = false
@@ -467,9 +467,9 @@ class SettingsViewModel(
         viewModelScope.launch {
             isTelegramBusy.value = true
             try {
-                val msg = aiJobTracker.runWithKeepAlive(
-                    label = "Синхронизация Telegram",
-                    notifyTitle = "OmniTerm · Telegram синхронизирован",
+                aiJobTracker.runWithKeepAlive(
+                    label = "Telegram",
+                    notifyTitle = "Telegram синхронизирован",
                     summarize = { it },
                 ) {
                     when (val res = telegramRepository.syncSelectedFolder(resetWatermarks)) {
@@ -478,19 +478,18 @@ class SettingsViewModel(
                             val parsed = r.parseResult
                             when {
                                 r.autoAppliedCount > 0 ->
-                                    "ТГ «${r.folderTitle}»: применено ${r.autoAppliedCount} обновлений (чатов ${r.chatsScanned}, топиков ${r.topicsScanned})"
+                                    "Применено: ${r.autoAppliedCount}"
                                 parsed == null || parsed.proposals.isEmpty() ->
-                                    "Папка «${r.folderTitle}»: чатов ${r.chatsScanned}, топиков ${r.topicsScanned} — новых важных сообщений нет"
+                                    "Новых сообщений нет"
                                 else -> {
                                     sharedInboxHolder.publishTelegramResult(r)
-                                    "ТГ «${r.folderTitle}»: найдено ${parsed.proposals.size} обновлений"
+                                    "Найдено: ${parsed.proposals.size}"
                                 }
                             }
                         }
                         is AppResult.Failure -> res.error.message
                     }
                 }
-                if (msg.isNotBlank()) _events.emit(msg)
             } finally {
                 isTelegramBusy.value = false
             }

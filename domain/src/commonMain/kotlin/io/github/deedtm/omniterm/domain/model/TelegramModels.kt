@@ -6,9 +6,9 @@ enum class TelegramAuthStep(val labelRu: String) {
     DISCONNECTED("Не подключено"),
     INITIALIZING("Запуск клиента..."),
     WAIT_PHONE("Вход по номеру или QR"),
-    WAIT_QR("Отсканируйте QR в Telegram"),
-    WAIT_CODE("Введите код из Telegram"),
-    WAIT_PASSWORD("Введите облачный пароль (2FA)"),
+    WAIT_QR("Отсканируй QR в Telegram"),
+    WAIT_CODE("Введи код из Telegram"),
+    WAIT_PASSWORD("Введи облачный пароль (2FA)"),
     READY("Подключено (только чтение)"),
     ERROR("Ошибка подключения"),
 }

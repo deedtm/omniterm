@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,19 +29,22 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.deedtm.omniterm.domain.model.InboxActionType
 import io.github.deedtm.omniterm.domain.model.InboxAttachment
 import io.github.deedtm.omniterm.domain.model.InboxParseResult
@@ -63,7 +68,7 @@ import io.github.deedtm.omniterm.domain.model.ProviderType
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun InboxIntakeDialog(
     initialText: String,
@@ -79,14 +84,16 @@ fun InboxIntakeDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val debugInbox by io.github.deedtm.omniterm.presentation.debug.DebugUiPreviewBridge.overrides.collectAsStateWithLifecycle()
+    val dbgInbox = debugInbox?.inboxPreview
     var rawText by remember(initialText) { mutableStateOf(initialText) }
     var attachments by remember(initialAttachments) { mutableStateOf(initialAttachments) }
     var visibleProposals by remember(parseResult) { mutableStateOf(parseResult?.proposals.orEmpty()) }
-    var voiceStatusHint by remember { mutableStateOf<String?>(null) }
-    var livePartialSpeech by remember { mutableStateOf("") }
-    var isDictatingSpeech by remember { mutableStateOf(false) }
-    var isRecordingAudio by remember { mutableStateOf(false) }
-    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var voiceStatusHint by remember(dbgInbox?.voiceStatusHint) { mutableStateOf(dbgInbox?.voiceStatusHint) }
+    var livePartialSpeech by remember(dbgInbox?.livePartialSpeech) { mutableStateOf(dbgInbox?.livePartialSpeech.orEmpty()) }
+    var isDictatingSpeech by remember(dbgInbox?.isDictatingSpeech) { mutableStateOf(dbgInbox?.isDictatingSpeech ?: false) }
+    var isRecordingAudio by remember(dbgInbox?.isRecordingAudio) { mutableStateOf(dbgInbox?.isRecordingAudio ?: false) }
+    var recordingSeconds by remember(dbgInbox?.recordingSeconds) { mutableIntStateOf(dbgInbox?.recordingSeconds ?: 0) }
     val voiceRecorder = remember { VoiceInboxRecorder(context) }
     val speechDictator = remember(context) {
         ContinuousVoiceDictator(
@@ -165,7 +172,7 @@ fun InboxIntakeDialog(
         if (granted) {
             startVoiceWithPermissionGranted()
         } else {
-            voiceStatusHint = "Разрешите микрофон для голосового вброса"
+            voiceStatusHint = "Разреши микрофон для голосового вброса"
         }
     }
 
@@ -205,22 +212,38 @@ fun InboxIntakeDialog(
         }
     }
 
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = { if (!isParsing && !isVoiceActive) onDismiss() },
-        shape = RoundedCornerShape(30.dp),
-        title = {
-            Text(
-                text = when {
-                    parseResult != null -> "Обновления от ИИ"
-                    !hintTitle.isNullOrBlank() -> hintTitle
-                    else -> "Вброс"
-                },
-                style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        text = {
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        parseResult != null -> "Разбор вброса"
+                        !hintTitle.isNullOrBlank() -> hintTitle
+                        else -> "Вброс"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = onDismiss, enabled = !isParsing) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Закрыть")
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -229,85 +252,16 @@ fun InboxIntakeDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (parseResult == null) {
-                    Text(
-                        text = if (autoApply) {
-                            "Надиктуй голосом, скинь ссылку (расписание/сайт/таблицу), скрин или файл (.ics/.html/.xlsx/PDF/аудио) — ИИ сам настроит предметы, подключит источники и обновит план."
-                        } else {
-                            "Надиктуй голосом, скинь ссылку, фото или файл — ИИ предложит изменения предметов и обновления."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     OutlinedTextField(
                         value = rawText,
                         onValueChange = { rawText = it },
-                        label = { Text("Команда, ссылка, голос или новость") },
-                        placeholder = { Text("Например: импортируй расписание https://...; по матану экзамен 20 июня, цель 5; сдал ДЗ-4...") },
+                        placeholder = { Text("Текст, ссылка, дедлайн или фото...") },
                         minLines = 3,
                         maxLines = 7,
                         enabled = !isParsing,
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (isVoiceActive) {
-                            val secText = String.format(Locale.US, "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60)
-                            Button(
-                                onClick = { stopActiveVoice() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                shape = CircleShape,
-                            ) {
-                                Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Стоп · $secText", maxLines = 1, softWrap = false)
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = { triggerVoiceCapture() },
-                                enabled = !isParsing,
-                                shape = CircleShape,
-                            ) {
-                                Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Голос", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                filePicker.launch(
-                                    arrayOf(
-                                        "image/*",
-                                        "audio/*",
-                                        "application/pdf",
-                                        "text/calendar",
-                                        "text/html",
-                                        "text/csv",
-                                        "text/plain",
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                    ),
-                                )
-                            },
-                            enabled = !isParsing && !isVoiceActive && attachments.size < 4,
-                            shape = CircleShape,
-                        ) {
-                            Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (attachments.isEmpty()) "Фото / файл" else "Файл (${attachments.size}/4)",
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
 
                     if (isDictatingSpeech) {
                         Surface(
@@ -316,11 +270,7 @@ fun InboxIntakeDialog(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = if (livePartialSpeech.isNotBlank()) {
-                                    "Слушаю: $livePartialSpeech"
-                                } else {
-                                    "Слушаю... можно делать паузы, нажми «Стоп», когда закончишь."
-                                },
+                                text = if (livePartialSpeech.isNotBlank()) "Слушаю: $livePartialSpeech" else "Слушаю...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -328,7 +278,7 @@ fun InboxIntakeDialog(
                         }
                     }
 
-                    if (!voiceStatusHint.isNullOrBlank()) {
+                    if (!voiceStatusHint.isNullOrBlank() && !isParsing && parseError.isNullOrBlank() && attachments.none { it.isAudio }) {
                         Text(
                             text = voiceStatusHint!!,
                             style = MaterialTheme.typography.labelMedium,
@@ -388,7 +338,7 @@ fun InboxIntakeDialog(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = if (autoApply) "Разбираю и применяю..." else "Читаю вложения и разбираю...",
+                                text = if (autoApply) "Разбираю..." else "Читаю...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -405,7 +355,7 @@ fun InboxIntakeDialog(
                     if (parseResult.oneOffSheets.isNotEmpty()) {
                         parseResult.oneOffSheets.forEach { sheet ->
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -435,7 +385,7 @@ fun InboxIntakeDialog(
                     } else {
                         visibleProposals.forEachIndexed { idx, prop ->
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -464,10 +414,13 @@ fun InboxIntakeDialog(
                                                 if (prop.sourceLabel.isNotBlank()) add(prop.sourceLabel)
                                             }
                                             if (prop.detail.isNotBlank()) add(prop.detail)
-                                            prop.dueIsoDate?.let { add("срок: $it") }
-                                            prop.examIsoDate?.let { add("экз: $it") }
-                                            prop.temperature?.let { add("статус: ${it.labelRu}") }
-                                            prop.metricDelta?.let { d -> add("Δ ${if (d >= 0) "+" else ""}$d") }
+                                            prop.dueIsoDate?.let { add("до ${formatCompactIsoRu(it)}") }
+                                            prop.examIsoDate?.let { add("экз./зачёт ${formatCompactIsoRu(it)}") }
+                                            prop.temperature?.let { add(it.labelRu) }
+                                            prop.metricDelta?.let { d ->
+                                                val s = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+                                                add("${if (d >= 0) "+" else ""}$s б.")
+                                            }
                                         }.joinToString(" · ")
                                         if (extra.isNotBlank()) {
                                             Text(
@@ -497,40 +450,93 @@ fun InboxIntakeDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (parseResult == null) {
-                val effectiveText = listOf(rawText.trim(), livePartialSpeech.trim())
-                    .filter { it.isNotBlank() }
-                    .joinToString(" ")
-                Button(
-                    onClick = {
-                        if (isVoiceActive) stopActiveVoice()
-                        onParseWithAi(effectiveText, attachments, null, null)
-                    },
-                    enabled = !isParsing && !isRecordingAudio && (effectiveText.isNotBlank() || attachments.isNotEmpty()),
-                    shape = CircleShape,
-                ) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (autoApply) "Отправить ИИ" else "Разобрать ИИ", maxLines = 1, softWrap = false)
-                }
-            } else {
-                Button(
-                    onClick = { onApplyProposals(visibleProposals, true) },
-                    enabled = visibleProposals.isNotEmpty(),
-                    shape = CircleShape,
-                ) {
-                    Text("Применить всё", maxLines = 1, softWrap = false)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (parseResult == null) {
+                    if (isVoiceActive) {
+                        val secText = String.format(Locale.US, "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60)
+                        Button(
+                            onClick = { stopActiveVoice() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            shape = CircleShape,
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Стоп · $secText", maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        FilledTonalIconButton(
+                            onClick = { triggerVoiceCapture() },
+                            enabled = !isParsing,
+                        ) {
+                            Icon(Icons.Outlined.Mic, contentDescription = "Голос")
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                filePicker.launch(
+                                    arrayOf(
+                                        "image/*",
+                                        "audio/*",
+                                        "application/pdf",
+                                        "text/calendar",
+                                        "text/html",
+                                        "text/csv",
+                                        "text/plain",
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    ),
+                                )
+                            },
+                            enabled = !isParsing && attachments.size < 4,
+                        ) {
+                            Icon(Icons.Outlined.AttachFile, contentDescription = "Файл")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val effectiveText = listOf(rawText.trim(), livePartialSpeech.trim())
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    Button(
+                        onClick = {
+                            if (isVoiceActive) stopActiveVoice()
+                            onParseWithAi(effectiveText, attachments, null, null)
+                        },
+                        enabled = !isParsing && !isRecordingAudio && (effectiveText.isNotBlank() || attachments.isNotEmpty()),
+                        shape = CircleShape,
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Вброс", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = { onApplyProposals(visibleProposals, true) },
+                        enabled = visibleProposals.isNotEmpty(),
+                        shape = CircleShape,
+                    ) {
+                        Text("Применить", maxLines = 1, softWrap = false)
+                    }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isParsing) {
-                Text("Закрыть", maxLines = 1, softWrap = false)
-            }
-        },
-    )
+        }
+    }
+}
+
+private fun formatCompactIsoRu(iso: String): String {
+    val parts = iso.split("-")
+    if (parts.size != 3) return iso
+    val day = parts[2].toIntOrNull() ?: return iso
+    val monthIdx = (parts[1].toIntOrNull() ?: return iso) - 1
+    val months = listOf("янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+    val m = months.getOrNull(monthIdx) ?: return iso
+    return "$day $m"
 }
 
 private fun resolveUriDisplayName(context: Context, uri: Uri): String? {

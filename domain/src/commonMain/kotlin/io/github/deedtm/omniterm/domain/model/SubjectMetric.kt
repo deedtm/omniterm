@@ -4,10 +4,10 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class PaceStatus(val labelRu: String) {
-    CLEARED("Закрыт"),
+    CLEARED("Готово"),
     ON_TRACK("В темпе"),
     ACCELERATE("Ускориться"),
-    CRITICAL("Не успеть"),
+    CRITICAL("Не в темпе"),
     UNKNOWN("Нет срока"),
 }
 

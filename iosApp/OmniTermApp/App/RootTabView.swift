@@ -7,12 +7,6 @@ struct RootTabView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
-    private var showFloatingInboxButton: Bool {
-        store.hasLoadedProfile &&
-            store.dashboard.profile.onboardingCompleted &&
-            store.selectedTab != 3
-    }
-
     var body: some View {
         @Bindable var bindableStore = store
 
@@ -49,26 +43,6 @@ struct RootTabView: View {
                         }
                         .tag(3)
                 }
-            }
-
-            if showFloatingInboxButton {
-                HStack {
-                    Spacer()
-                    Button {
-                        store.showInboxSheet = true
-                    } label: {
-                        Label("Вброс", systemImage: "sparkles")
-                            .font(.subheadline.weight(.bold))
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .omniGlassCapsule(interactive: true)
-                            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Открыть Вброс")
-                }
-                .padding(.trailing, 18)
-                .padding(.bottom, 64)
             }
 
             VStack(spacing: 8) {
@@ -125,7 +99,7 @@ struct RootTabView: View {
             }
             Button("Позже", role: .cancel) {}
         } message: { info in
-            Text("Версия v\(info.latestVersion) (у вас v\(info.currentVersion))\n\n\(info.releaseNotes.prefix(240))")
+            Text("У тебя v\(info.currentVersion)\n\n\(info.releaseNotes.prefix(240))")
         }
     }
 }
@@ -191,6 +165,12 @@ struct AiJobStatusBanner: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .omniGlassSurface(cornerRadius: 16, interactive: true)
+            .task(id: done.jobId) {
+                try? await Task.sleep(for: .seconds(2.5))
+                if !Task.isCancelled {
+                    store.bridge.dismissAiJobBanner()
+                }
+            }
         case .failed(let fail):
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")

@@ -27,29 +27,29 @@ class StudyNotificationHelper(
             "Учебный дайджест",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Новые важные обновления из таблиц и учебной папки Telegram"
+            description = "Обновления таблиц и Telegram"
         }
         val reminderChannel = NotificationChannel(
             CHANNEL_REMINDERS,
-            "Напоминания о сроках",
+            "Дедлайны и экзамены",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Напоминания о приближающихся тестах, экзаменах и вбросах после сдачи"
+            description = "Сроки сдачи и быстрые отметки"
         }
         val aiRunningChannel = NotificationChannel(
             CHANNEL_AI_RUNNING,
-            "Работа ИИ в фоне",
+            "Фоновая обработка",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Поддерживает обработку запросов ИИ при сворачивании приложения"
+            description = "Работа ИИ при свёрнутом приложении"
             setShowBadge(false)
         }
         val aiDoneChannel = NotificationChannel(
             CHANNEL_AI_DONE,
-            "Завершение обработки ИИ",
+            "Готовые ответы ИИ",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Уведомление о готовности ответа ИИ, если приложение свёрнуто"
+            description = "Когда обработка в фоне завершилась"
         }
         nm.createNotificationChannel(digestChannel)
         nm.createNotificationChannel(reminderChannel)
@@ -72,7 +72,7 @@ class StudyNotificationHelper(
         }
         return NotificationCompat.Builder(context, CHANNEL_AI_RUNNING)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
-            .setContentTitle("OmniTerm · обработка в фоне")
+            .setContentTitle("Обработка в фоне")
             .setContentText(label)
             .setOngoing(true)
             .setSilent(true)
@@ -128,12 +128,44 @@ class StudyNotificationHelper(
         )
     }
 
+    fun postPostDeadlineCheckIn(
+        title: String,
+        body: String,
+        taskItemId: String,
+        notificationId: Int,
+    ) {
+        val markDoneIntent = Intent(ACTION_MARK_TASK_DONE).apply {
+            setPackage(context.packageName)
+            putExtra(EXTRA_TASK_ITEM_ID, taskItemId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val markDonePending = PendingIntent.getBroadcast(
+            context,
+            taskItemId.hashCode(),
+            markDoneIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        post(
+            channelId = CHANNEL_REMINDERS,
+            title = title,
+            body = body,
+            openInbox = true,
+            notificationId = notificationId,
+            action = NotificationCompat.Action.Builder(
+                android.R.drawable.checkbox_on_background,
+                "Сдал",
+                markDonePending,
+            ).build(),
+        )
+    }
+
     private fun post(
         channelId: String,
         title: String,
         body: String,
         openInbox: Boolean,
         notificationId: Int,
+        action: NotificationCompat.Action? = null,
     ) {
         if (!canPost()) return
         ensureChannels()
@@ -157,7 +189,10 @@ class StudyNotificationHelper(
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
+            .apply {
+                if (pendingIntent != null) setContentIntent(pendingIntent)
+                if (action != null) addAction(action)
+            }
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -182,6 +217,9 @@ class StudyNotificationHelper(
         const val CHANNEL_AI_RUNNING = "omniterm_ai_running"
         const val CHANNEL_AI_DONE = "omniterm_ai_done"
         const val EXTRA_OPEN_INBOX = "omniterm_open_inbox"
+        const val ACTION_MARK_TASK_DONE = "io.github.deedtm.omniterm.ACTION_MARK_TASK_DONE"
+        const val EXTRA_TASK_ITEM_ID = "omniterm_task_item_id"
+        const val EXTRA_NOTIFICATION_ID = "omniterm_notification_id"
         const val AI_RUNNING_NOTIFICATION_ID = 1098
         const val AI_DONE_NOTIFICATION_ID = 1099
     }

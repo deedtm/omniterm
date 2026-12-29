@@ -27,6 +27,7 @@ data class OnboardingUiState(
     val aiCoreStatus: LlmAvailability = LlmAvailability.Unavailable("Проверка..."),
     val downloadProgressBytes: Long? = null,
     val selectedProvider: ProviderType = ProviderType.DEEPSEEK,
+    val customBaseUrl: String = "",
     val cloudApiKey: String = "",
 )
 
@@ -66,7 +67,7 @@ class OnboardingViewModel(
         val isGoogleSheet = current.scheduleUrl.contains("docs.google.com/spreadsheets", ignoreCase = true)
         if (current.scheduleUrl.isBlank() || (isGoogleSheet && current.groupCode.isBlank())) {
             _state.update {
-                it.copy(importMessage = if (isGoogleSheet) "Укажите группу и ссылку" else "Укажите ссылку на расписание")
+                it.copy(importMessage = if (isGoogleSheet) "Укажи группу и ссылку" else "Укажи ссылку на расписание")
             }
             return
         }
@@ -77,7 +78,7 @@ class OnboardingViewModel(
                     it.copy(
                         isImportingSchedule = false,
                         importedSubjectNames = res.value.map { s -> s.name },
-                        importMessage = "Добавлено предметов: ${res.value.size}",
+                        importMessage = "Добавлено курсов: ${res.value.size}",
                     )
                 }
                 is AppResult.Failure -> _state.update {
@@ -128,6 +129,10 @@ class OnboardingViewModel(
         _state.update { it.copy(selectedProvider = provider) }
     }
 
+    fun updateCustomBaseUrl(url: String) {
+        _state.update { it.copy(customBaseUrl = url) }
+    }
+
     fun updateCloudApiKey(key: String) {
         _state.update { it.copy(cloudApiKey = key) }
     }
@@ -145,7 +150,14 @@ class OnboardingViewModel(
             )
             val existingConfig = llmSettingsRepository.observeConfig().first()
             llmSettingsRepository.saveConfig(
-                existingConfig.copy(activeProvider = current.selectedProvider),
+                existingConfig.copy(
+                    activeProvider = current.selectedProvider,
+                    customBaseUrl = if (current.selectedProvider == ProviderType.CUSTOM_OPENAI && current.customBaseUrl.isNotBlank()) {
+                        current.customBaseUrl.trim()
+                    } else {
+                        existingConfig.customBaseUrl
+                    },
+                ),
             )
             if (!current.selectedProvider.isLocal && current.cloudApiKey.isNotBlank()) {
                 llmSettingsRepository.saveApiKey(current.selectedProvider, current.cloudApiKey)

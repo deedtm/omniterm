@@ -81,7 +81,7 @@ class SubjectsViewModel(
 
     fun openScheduleFileInInbox(attachment: io.github.deedtm.omniterm.domain.model.InboxAttachment) {
         sharedInboxHolder.publish(
-            text = "Импортируй расписание из файла и создай или обнови предметы с днями занятий.",
+            text = "Импортируй расписание из файла и создай или обнови курсы с днями занятий.",
             attachments = listOf(attachment),
             openEvenIfEmpty = true,
             hintTitle = "Импорт расписания",
@@ -276,9 +276,9 @@ class SubjectsViewModel(
             )
             if (cohortChanged) {
                 syncAllSources(subjectId = latest.id, allowLlmNormalization = false)
-                _events.tryEmit("Предмет и выборка в таблицах обновлены")
+                _events.tryEmit("Курс и выборка в таблицах обновлены")
             } else {
-                _events.tryEmit("Предмет обновлён")
+                _events.tryEmit("Курс обновлён")
             }
         }
     }
@@ -317,10 +317,10 @@ class SubjectsViewModel(
 
     fun importSchedule(url: String, groupCode: String) {
         viewModelScope.launch {
-            val msg = withBusy {
-                aiJobTracker.runWithKeepAlive(
+            withBusy {
+                aiJobTracker.runWithKeepAlive<String>(
                     label = "Импорт расписания",
-                    notifyTitle = "OmniTerm · импорт расписания",
+                    notifyTitle = "Импорт расписания",
                     summarize = { it },
                 ) {
                     val prof = profileRepository.observeProfile().first()
@@ -328,28 +328,26 @@ class SubjectsViewModel(
                         profileRepository.saveProfile(prof.copy(groupCode = groupCode.trim()))
                     }
                     when (val res = importSubjectsFromSchedule(url, groupCode)) {
-                        is AppResult.Success -> "Добавлено/обновлено предметов: ${res.value.size}"
+                        is AppResult.Success -> "Курсов: ${res.value.size}"
                         is AppResult.Failure -> res.error.message
                     }
                 }
             }
-            _events.tryEmit(msg)
         }
     }
 
     fun syncAll() {
         viewModelScope.launch {
-            val msg = withBusy {
-                aiJobTracker.runWithKeepAlive(
-                    label = "Обновление источников предметов",
-                    notifyTitle = "OmniTerm · источники обновлены",
+            withBusy {
+                aiJobTracker.runWithKeepAlive<String>(
+                    label = "Обновление источников",
+                    notifyTitle = "Источники обновлены",
                     summarize = { it },
                 ) {
                     val report = syncAllSources(subjectId = null, allowLlmNormalization = false)
-                    "Синхронизировано ${report.succeeded} из ${report.total}"
+                    if (report.failedMessages.isEmpty()) "Обновлено" else "${report.succeeded}/${report.total}"
                 }
             }
-            _events.tryEmit(msg)
         }
     }
 }

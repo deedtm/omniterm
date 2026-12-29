@@ -1625,9 +1625,9 @@ object JsonExtractor {
                 }
                 ?: when (actionType) {
                     InboxActionType.SET_TEMPERATURE -> "Статус: ${CourseTemperature.parseOrNull(a.temperature)?.labelRu ?: "обновлён"}"
-                    InboxActionType.UPDATE_SUBJECT_SETTINGS -> "Обновить настройки: ${matchedSubject?.name ?: "предмет"}"
-                    InboxActionType.MARK_COURSE_COMPLETED -> "Завершить курс: ${matchedSubject?.name ?: "предмет"}"
-                    InboxActionType.DELETE_SUBJECT -> "Удалить: ${matchedSubject?.name ?: "предмет"}"
+                    InboxActionType.UPDATE_SUBJECT_SETTINGS -> "Обновить настройки: ${matchedSubject?.name ?: "курс"}"
+                    InboxActionType.MARK_COURSE_COMPLETED -> "Завершить курс: ${matchedSubject?.name ?: "курс"}"
+                    InboxActionType.DELETE_SUBJECT -> "Удалить: ${matchedSubject?.name ?: "курс"}"
                     InboxActionType.RESOLVE_MEMORY -> "Закрыть устаревшую заметку"
                     InboxActionType.ATTACH_SOURCE,
                     InboxActionType.ATTACH_PERMANENT_SHEET,

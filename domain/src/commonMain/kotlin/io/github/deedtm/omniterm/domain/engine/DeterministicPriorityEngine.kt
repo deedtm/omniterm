@@ -274,7 +274,7 @@ class DeterministicPriorityEngine {
             reasons.add("Спокойный режим")
         }
         if (state.rules.importance == CourseImportance.CRITICAL && !isRelaxed) {
-            reasons.add("Приоритетный предмет")
+            reasons.add("Приоритетный курс")
         }
         if (state.rules.cheatability == CheatabilityLevel.HIGH && !hasCriticalStatus) {
             strongSpots.add("Низкие затраты на поддержание курса")

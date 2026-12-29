@@ -123,16 +123,16 @@ class DashboardViewModel(
         viewModelScope.launch {
             isSyncing.value = true
             try {
-                val summary = aiJobTracker.runWithKeepAlive(
-                    label = "Обновление источников, Telegram и плана ИИ",
-                    notifyTitle = "OmniTerm · обновление готово",
+                aiJobTracker.runWithKeepAlive(
+                    label = "Обновление данных",
+                    notifyTitle = "Обновление готово",
                     summarize = { it },
                 ) {
                     val report = syncAllSources(subjectId = null, allowLlmNormalization = false)
                     val sheetsPart = when {
                         report.total == 0 -> ""
-                        report.failedMessages.isEmpty() -> "Источники: ${report.succeeded}/${report.total}"
-                        else -> "Источники: ${report.succeeded}/${report.total} (${report.failedMessages.first()})"
+                        report.failedMessages.isEmpty() -> ""
+                        else -> "Ошибки: ${report.failedMessages.size}/${report.total}"
                     }
 
                     val tgCfg = telegramRepository.observeConfig().first()
@@ -145,16 +145,16 @@ class DashboardViewModel(
                                 val r = tgRes.value
                                 val parsed = r.parseResult
                                 tgPart = when {
-                                    r.autoAppliedCount > 0 -> "ТГ: применено ${r.autoAppliedCount}"
+                                    r.autoAppliedCount > 0 -> "+${r.autoAppliedCount} из Telegram"
                                     parsed != null && parsed.proposals.isNotEmpty() -> {
                                         sharedInboxHolder.publishTelegramResult(r)
-                                        "ТГ: найдено ${parsed.proposals.size}"
+                                        "Telegram: найдено ${parsed.proposals.size}"
                                     }
-                                    else -> "ТГ: без новостей"
+                                    else -> ""
                                 }
                             }
                             is AppResult.Failure -> {
-                                tgPart = "ТГ: ${tgRes.error.message}"
+                                tgPart = "Telegram: ${tgRes.error.message}"
                             }
                         }
                     }
@@ -162,17 +162,16 @@ class DashboardViewModel(
                     var planPart = ""
                     if (uiState.value.dashboard.subjects.isNotEmpty() && aiJobTracker.state.value !is AiJobState.Running) {
                         planPart = when (val planRes = generateAiStudyPlan(forceRegenerate = true)) {
-                            is AppResult.Success -> "План ИИ обновлён"
-                            is AppResult.Failure -> "План ИИ: ${planRes.error.message}"
+                            is AppResult.Success -> ""
+                            is AppResult.Failure -> "План: ${planRes.error.message}"
                         }
                     }
 
                     listOf(sheetsPart, tgPart, planPart)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
-                        .ifBlank { "Нет подключённых источников" }
+                        .ifBlank { "Обновлено" }
                 }
-                _events.tryEmit(summary)
             } finally {
                 isSyncing.value = false
             }

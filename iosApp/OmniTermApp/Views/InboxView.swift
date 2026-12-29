@@ -42,10 +42,6 @@ struct InboxView: View {
                         .padding(.horizontal, 4)
                 }
 
-                if !attachments.isEmpty {
-                    attachmentsCard
-                }
-
                 if let parsed = parseResult {
                     proposalsSection(parsed)
                 }
@@ -121,18 +117,14 @@ struct InboxView: View {
     }
 
     private var inputCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Напишите, надиктуйте или приложите скриншот / файл — ИИ сам создаст или обновит предметы, подключит ссылки, добавит дедлайны и учтёт факты.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
+        VStack(alignment: .leading, spacing: 10) {
             TextEditor(text: $rawText)
-                .frame(minHeight: 130)
+                .frame(minHeight: 120)
                 .padding(8)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(alignment: .topLeading) {
                     if rawText.isEmpty {
-                        Text("Например: «Перенесли дедлайн по 3 лабе на пятницу, вот таблица https://...»")
+                        Text("Текст, ссылка, дедлайн или фото...")
                             .font(.subheadline)
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 14)
@@ -140,6 +132,32 @@ struct InboxView: View {
                             .allowsHitTesting(false)
                     }
                 }
+
+            if !attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(attachments, id: \.uriString) { att in
+                            HStack(spacing: 4) {
+                                Image(systemName: att.isImage ? "photo" : "paperclip")
+                                    .font(.caption2)
+                                Text(att.displayName)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Button {
+                                    attachments.removeAll { $0.uriString == att.uriString }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.weight(.bold))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+                }
+            }
 
             HStack(spacing: 10) {
                 Button {
@@ -151,76 +169,55 @@ struct InboxView: View {
                         rawText = prefix.isEmpty ? partial : "\(prefix) \(partial)"
                     }
                 } label: {
-                    Label(voice.isListening ? "Стоп" : "Голос", systemImage: voice.isListening ? "waveform" : "mic.fill")
+                    Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
                         .font(.subheadline.weight(.medium))
                         .symbolEffect(.pulse, isActive: voice.isListening)
+                        .frame(width: 36, height: 36)
+                        .background(voice.isListening ? Color.red.opacity(0.18) : Color(.tertiarySystemFill), in: Circle())
+                        .foregroundStyle(voice.isListening ? .red : .primary)
                 }
-                .tint(voice.isListening ? .red : .accentColor)
-                .omniSecondaryButtonStyle()
+                .buttonStyle(.plain)
+                .accessibilityLabel(voice.isListening ? "Стоп" : "Голос")
 
                 PhotosPicker(selection: $photoItems, maxSelectionCount: 4, matching: .images) {
-                    Label("Фото", systemImage: "photo")
+                    Image(systemName: "photo")
                         .font(.subheadline.weight(.medium))
+                        .frame(width: 36, height: 36)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .foregroundStyle(.primary)
                 }
-                .omniSecondaryButtonStyle()
+                .accessibilityLabel("Фото")
 
                 Button {
                     showFileImporter = true
                 } label: {
-                    Label("Файл", systemImage: "paperclip")
+                    Image(systemName: "paperclip")
                         .font(.subheadline.weight(.medium))
+                        .frame(width: 36, height: 36)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .foregroundStyle(.primary)
                 }
-                .omniSecondaryButtonStyle()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Файл")
 
                 Spacer()
-            }
 
-            Button {
-                guard !isParsing && !isApplying else { return }
-                isParsing = true
-                if voice.isListening { voice.stop() }
-                Task { await runParse() }
-            } label: {
-                HStack {
-                    Spacer()
+                Button {
+                    guard !isParsing && !isApplying else { return }
+                    isParsing = true
+                    if voice.isListening { voice.stop() }
+                    Task { await runParse() }
+                } label: {
                     if isParsing {
-                        ProgressView()
-                            .tint(.white)
+                        ProgressView().tint(.white)
+                            .padding(.horizontal, 12)
                     } else {
-                        Label("Разобрать через ИИ", systemImage: "sparkles")
-                            .fontWeight(.semibold)
+                        Label("Вброс", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
                     }
-                    Spacer()
                 }
-                .padding(.vertical, 4)
-            }
-            .omniProminentButtonStyle()
-            .disabled((rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) || isParsing || isApplying)
-        }
-        .omniContentCard()
-    }
-
-    private var attachmentsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Вложения (\(attachments.count)/4)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ForEach(attachments, id: \.uriString) { att in
-                HStack {
-                    Image(systemName: att.isImage ? "photo.fill" : "doc.fill")
-                        .foregroundStyle(Color.accentColor)
-                    Text(att.displayName)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    Spacer()
-                    Button(role: .destructive) {
-                        attachments.removeAll { $0.uriString == att.uriString }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
+                .omniProminentButtonStyle()
+                .disabled((rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) || isParsing || isApplying)
             }
         }
         .omniContentCard()
@@ -234,8 +231,26 @@ struct InboxView: View {
                     .foregroundStyle(.primary)
             }
 
+            if !parsed.oneOffSheets.isEmpty {
+                ForEach(Array(parsed.oneOffSheets.enumerated()), id: \.offset) { _, sheet in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sheet.tabName.isEmpty ? "Таблица" : "Таблица: \(sheet.tabName)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        if !sheet.compactSummary.isEmpty {
+                            Text(sheet.compactSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+
             if parsed.proposals.isEmpty {
-                Text("ИИ не нашёл конкретных действий — попробуйте уточнить формулировку.")
+                Text("Конкретных обновлений не найдено — уточни формулировку.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {

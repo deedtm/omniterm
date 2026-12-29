@@ -287,7 +287,7 @@ class PreviewAiPlanGenerationUseCase(
             it.rules.lifecycleStatus != CourseLifecycleStatus.COMPLETED
         }
         if (activeStates.isEmpty()) {
-            return AppResult.Failure(AppError.Parse("Нет активных предметов для плана"))
+            return AppResult.Failure(AppError.Parse("Нет активных курсов для плана"))
         }
         val config = llmSettingsRepository.observeConfig().first()
         val provider = overrideProvider ?: config.activeProvider
@@ -362,7 +362,7 @@ class GenerateAiStudyPlanUseCase(
             it.rules.lifecycleStatus != CourseLifecycleStatus.COMPLETED
         }
         if (state.canonicalStates.isEmpty()) {
-            return AppResult.Failure(AppError.Parse("Добавьте предметы перед генерацией плана"))
+            return AppResult.Failure(AppError.Parse("Добавь курсы перед генерацией плана"))
         }
         if (activeStates.isEmpty()) {
             val nowMs = DateTimeUtils.currentEpochMillis()
@@ -517,11 +517,10 @@ class BuildWidgetSnapshotUseCase(
             else -> CourseTemperature.CALM
         }
         val headlineText = when {
-            dash.subjectStatuses.isEmpty() && dash.completedSubjects.isNotEmpty() -> "Все курсы сданы"
-            dash.subjectStatuses.isEmpty() -> "Добавьте первый курс"
-            urgent == 1 -> "1 срочный курс"
-            urgent > 1 -> "$urgent срочных курса"
-            soon > 0 -> "Срочного нет · скоро $soon"
+            dash.subjectStatuses.isEmpty() && dash.completedSubjects.isNotEmpty() -> "Всё сдано"
+            dash.subjectStatuses.isEmpty() -> "Добавь курс"
+            urgent > 0 -> "Срочно: ${pluralCoursesRuDomain(urgent)}"
+            soon > 0 -> "Скоро: ${pluralCoursesRuDomain(soon)}"
             else -> "Всё спокойно"
         }
 
@@ -566,6 +565,18 @@ class BuildWidgetSnapshotUseCase(
             topDeadlines = topDeadlines,
             topSubjects = topSubjects,
         )
+    }
+
+    private fun pluralCoursesRuDomain(n: Int): String {
+        val mod100 = n % 100
+        val mod10 = n % 10
+        val word = when {
+            mod100 in 11..14 -> "курсов"
+            mod10 == 1 -> "курс"
+            mod10 in 2..4 -> "курса"
+            else -> "курсов"
+        }
+        return "$n $word"
     }
 
     private fun formatCompactNum(v: Double): String =

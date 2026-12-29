@@ -138,7 +138,7 @@ struct OmniTermWidgetEntryView: View {
 
             if entry.snapshot.topDeadlines.isEmpty {
                 Spacer()
-                Text("Всё ровно")
+                Text("Всё спокойно")
                     .font(.title3.weight(.bold))
                 Text("Дедлайнов нет")
                     .font(.caption)
@@ -307,9 +307,9 @@ struct OmniTermWidgetEntryView: View {
 
     private var calmEmptyCard: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("Ближайших дедлайнов нет")
+            Text("Всё спокойно")
                 .font(.subheadline.weight(.bold))
-            Text("Всё спокойно — можно отдохнуть")
+            Text("Дедлайнов нет")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -333,9 +333,25 @@ struct OmniTermWidgetEntryView: View {
     }
 
     private var compactHeadline: String {
-        if entry.snapshot.urgentCount > 0 { return "Срочно: \(entry.snapshot.urgentCount)" }
-        if entry.snapshot.soonCount > 0 { return "Скоро: \(entry.snapshot.soonCount)" }
+        if entry.snapshot.urgentCount > 0 { return "Срочно: \(pluralCoursesRu(Int(entry.snapshot.urgentCount)))" }
+        if entry.snapshot.soonCount > 0 { return "Скоро: \(pluralCoursesRu(Int(entry.snapshot.soonCount)))" }
         return "Спокойно"
+    }
+
+    private func pluralCoursesRu(_ n: Int) -> String {
+        let mod100 = n % 100
+        let mod10 = n % 10
+        let word: String
+        if (11...14).contains(mod100) {
+            word = "курсов"
+        } else if mod10 == 1 {
+            word = "курс"
+        } else if (2...4).contains(mod10) {
+            word = "курса"
+        } else {
+            word = "курсов"
+        }
+        return "\(n) \(word)"
     }
 
     private func formatDueShort(_ dueEpochDay: Int64) -> String {
@@ -349,7 +365,7 @@ struct OmniTermWidgetEntryView: View {
     private func formatDueTiny(_ dueEpochDay: Int64) -> String {
         let diff = Int(dueEpochDay - liveTodayEpochDay)
         if diff < 0 { return "−\(-diff)д" }
-        if diff == 0 { return "0д" }
+        if diff == 0 { return "Сег" }
         if diff == 1 { return "1д" }
         return "\(diff)д"
     }

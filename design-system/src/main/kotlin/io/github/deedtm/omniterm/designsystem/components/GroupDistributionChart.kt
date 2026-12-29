@@ -42,7 +42,7 @@ fun GroupDistributionChart(
     val a11ySummary = buildString {
         append("Распределение баллов группы: всего $totalPeers")
         if (userBucket != null) {
-            append(", ваш диапазон ${userBucket.rangeLabel} (${userBucket.count})")
+            append(", твой диапазон ${userBucket.rangeLabel} (${userBucket.count})")
         }
     }
 
@@ -50,6 +50,22 @@ fun GroupDistributionChart(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            buckets.forEach { bucket ->
+                Text(
+                    text = bucket.count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (bucket.containsCurrentUser) FontWeight.Bold else FontWeight.Medium,
+                    color = if (bucket.containsCurrentUser) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()

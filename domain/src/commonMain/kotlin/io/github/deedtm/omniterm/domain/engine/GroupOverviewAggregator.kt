@@ -29,8 +29,8 @@ object GroupOverviewAggregator {
     )
 
     /**
-     * Recomputes standard competition ranks (`1, 1, 3`) over a [GroupRosterSnapshot] so cached
-     * Room snapshots immediately reflect competition ranking even before the next Google Sheet sync.
+     * Recomputes dense ranks (`1, 1, 2` / `1, 2, 2, 3`) over a [GroupRosterSnapshot] so cached
+     * Room snapshots immediately reflect dense ranking even before the next Google Sheet sync.
      */
     fun normalizeRosterDenseRanks(roster: GroupRosterSnapshot): GroupRosterSnapshot {
         if (roster.peers.isEmpty()) return roster
@@ -41,15 +41,13 @@ object GroupOverviewAggregator {
                 .thenBy { it.displayName.lowercase() },
         )
         var currentRank = 0
-        var scoredCount = 0
         var prevScore: Double? = null
         val updatedPeers = sortedPeers.map { peer ->
             val score = peer.totalScore
             val rank = if (score != null) {
-                scoredCount += 1
                 val prev = prevScore
                 if (prev == null || abs(score - prev) > 0.001) {
-                    currentRank = scoredCount
+                    currentRank += 1
                 }
                 prevScore = score
                 currentRank
@@ -262,24 +260,22 @@ object GroupOverviewAggregator {
         )
 
         var currentRank = 0
-        var rankedCount = 0
         var prevPct: Float? = null
         var prevCoverageGroup: Boolean? = null
         var anonCounter = 0
 
         val rankedPeers = preRanked.map { (cluster, avgPct, avgRank) ->
-            rankedCount += 1
             val meetsCoverage = cluster.scoresBySubject.size >= minCoverage
             val prev = prevPct
             val rank = if (prev == null || prevCoverageGroup != meetsCoverage || abs(avgPct - prev) > 0.005f) {
-                currentRank = rankedCount
+                currentRank += 1
                 prevPct = avgPct
                 prevCoverageGroup = meetsCoverage
                 currentRank
             } else {
                 currentRank
             }
-            val anonLabel = if (cluster.isCurrentUser) "Вы" else "Студент #${++anonCounter}"
+            val anonLabel = if (cluster.isCurrentUser) "Ты" else "Студент #${++anonCounter}"
             val orderedScores = sortedSubjects.mapNotNull { cluster.scoresBySubject[it.id] }
             AggregatedGroupPeer(
                 peerKey = cluster.key,

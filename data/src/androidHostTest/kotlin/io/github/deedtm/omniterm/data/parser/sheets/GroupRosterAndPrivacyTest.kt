@@ -19,7 +19,7 @@ import org.junit.Test
 class GroupRosterAndPrivacyTest {
 
     @Test
-    fun `extracts competition ranks histogram and keeps peer names out of cloud prompts and summaries`() {
+    fun `extracts dense ranks histogram and keeps peer names out of cloud prompts and summaries`() {
         val rows = listOf(
             listOf("ФИО", "Группа", "Итог", "Оценка"),
             listOf("Альфа Пример", "G101", "90", "A"),
@@ -52,7 +52,7 @@ class GroupRosterAndPrivacyTest {
         assertNotNull(roster)
         val r = roster!!
         assertEquals(5, r.peers.size)
-        assertEquals(listOf(1, 2, 2, 4, 5), r.peers.map { it.rank })
+        assertEquals(listOf(1, 2, 2, 3, 4), r.peers.map { it.rank })
         assertEquals(2, r.currentUserRank)
         assertEquals(75.0, r.medianScore ?: -1.0, 0.01)
         assertEquals(69.0, r.meanScore ?: -1.0, 0.01)
@@ -61,7 +61,7 @@ class GroupRosterAndPrivacyTest {
 
         val peerNames = listOf("Альфа Пример", "Бета Пример", "Гамма Пример", "Дельта Пример")
         val me = r.peers.first { it.isCurrentUser }
-        assertEquals("Вы", me.anonymizedLabel)
+        assertEquals("Ты", me.anonymizedLabel)
 
         // Privacy invariant: CanonicalGradeSummary & cloud prompts NEVER contain peer names
         val summary = CanonicalGradeSummary(

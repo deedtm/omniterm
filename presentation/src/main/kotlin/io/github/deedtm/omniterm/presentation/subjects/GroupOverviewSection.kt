@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +84,7 @@ fun GroupOverviewSection(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "hero") {
@@ -98,40 +102,47 @@ fun GroupOverviewSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Text(
-                                text = if (overview.groupCode.isNotBlank()) "Группа ${overview.groupCode}" else "Сводка семестра",
+                                text = if (overview.groupCode.isNotBlank()) "Группа ${overview.groupCode}" else "Сводка",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = "Локально · не отправляется в облачный ИИ и бэкапы",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Только на устройстве",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(
-                            selected = hideNames,
-                            onClick = { onHideNamesChange(!hideNames) },
-                            shape = CircleShape,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (hideNames) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (hideNames) "Показать" else "Скрыть имена",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            },
-                        )
+                        if (overview.rankedPeers.isNotEmpty() || overview.rostersBySubject.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            FilterChip(
+                                selected = hideNames,
+                                onClick = { onHideNamesChange(!hideNames) },
+                                shape = CircleShape,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (hideNames) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (hideNames) "Показать имена" else "Скрыть имена",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
+                            )
+                        }
                     }
 
                     Row(
@@ -144,12 +155,12 @@ fun GroupOverviewSection(
                             modifier = Modifier.weight(1f),
                         )
                         OverviewStatTile(
-                            label = "Перцентиль",
+                            label = "Выше группы",
                             value = overview.currentUserAveragePercentile?.let { "${(it * 100f).roundToInt()}%" } ?: "—",
                             modifier = Modifier.weight(1f),
                         )
                         OverviewStatTile(
-                            label = "Медиана",
+                            label = "Выше медианы",
                             value = if (overview.subjectsWithMedianCount > 0) {
                                 "${overview.subjectsAboveMedianCount}/${overview.subjectsWithMedianCount}"
                             } else {
@@ -174,8 +185,8 @@ fun GroupOverviewSection(
         if (overview.personalResults.isEmpty()) {
             item(key = "no_subjects") {
                 EmptyStateCard(
-                    title = "Предметов пока нет",
-                    subtitle = "Добавьте курсы и подключите таблицы — здесь соберутся все ваши итоги.",
+                    title = "Курсов пока нет",
+                    subtitle = "Добавь курсы и подключи таблицы — здесь соберутся итоги.",
                 )
             }
         } else {
@@ -211,7 +222,7 @@ fun GroupOverviewSection(
                             selected = selectedSubjectId == null,
                             onClick = { onSelectSubject(null) },
                             shape = CircleShape,
-                            label = { Text("Все предметы", maxLines = 1, softWrap = false) },
+                            label = { Text("Все курсы", maxLines = 1, softWrap = false) },
                         )
                         overview.rostersBySubject.forEach { roster ->
                             val label = overview.subjectNamesById[roster.subjectId] ?: roster.sourceTitle
@@ -235,7 +246,7 @@ fun GroupOverviewSection(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Синхронизируйте таблицы с оценками группы, чтобы увидеть общий рейтинг и сравнить себя с одногруппниками.",
+                        text = "Подключи и обнови таблицы, чтобы увидеть рейтинг группы.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -329,18 +340,18 @@ fun GroupOverviewSection(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
+                        if (matchedPeer != null) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = fg.copy(alpha = 0.6f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
         } else {
-            item(key = "compare_hint") {
-                Text(
-                    text = "Нажмите на любого одногруппника, чтобы сравнить результаты по каждому предмету.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
             items(overview.rankedPeers, key = { "agg_${it.peerKey}" }) { peer ->
                 val bg = if (peer.isCurrentUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
                 val fg = if (peer.isCurrentUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
@@ -375,7 +386,7 @@ fun GroupOverviewSection(
                             )
                             val avgRankText = peer.averageRank?.let { " · ср. #${fmtNum(it.toDouble())}" }.orEmpty()
                             Text(
-                                text = "${peer.subjectsCoveredCount}/${peer.totalGroupSubjectsCount} предм.$avgRankText",
+                                text = "${peer.subjectsCoveredCount}/${peer.totalGroupSubjectsCount} курс.$avgRankText",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fg.copy(alpha = 0.72f),
                                 maxLines = 1,
@@ -387,6 +398,14 @@ fun GroupOverviewSection(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
+                        if (!peer.isCurrentUser) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = fg.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -408,30 +427,24 @@ private fun OverviewStatTile(
     value: String,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp),
+    Column(
+        modifier = modifier.padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -477,9 +490,12 @@ private fun PersonalResultCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val metaParts = buildList {
-                        if (row.isCompleted) add(row.finalResultLabel.ifBlank { "Сдан" })
+                        val completionWord = row.finalResultLabel.ifBlank { "Сдан" }
+                        if (row.isCompleted && (score != null || (row.gradeLabel.isNotBlank() && row.gradeLabel != completionWord))) {
+                            add(completionWord)
+                        }
                         if (row.rank != null && row.rankedCount > 0) add("#${row.rank}/${row.rankedCount}")
-                        if (groupMedian != null) add("мед. ${fmtNum(groupMedian)}")
+                        if (deltaFromMedian == null && groupMedian != null) add("мед. ${fmtNum(groupMedian)}")
                         if (row.admissionStatus.isNotBlank()) add(row.admissionStatus)
                     }
                     if (metaParts.isNotEmpty()) {
@@ -508,8 +524,12 @@ private fun PersonalResultCard(
                     )
                     val secondaryText = when {
                         deltaFromMedian != null -> {
-                            val sign = if (deltaFromMedian >= 0.0) "+" else ""
-                            "$sign${fmtNum(deltaFromMedian)} к мед."
+                            if (kotlin.math.abs(deltaFromMedian) < 0.05) {
+                                "= мед."
+                            } else {
+                                val sign = if (deltaFromMedian > 0.0) "+" else ""
+                                "$sign${fmtNum(deltaFromMedian)} к мед."
+                            }
                         }
                         score != null && row.gradeLabel.isNotBlank() -> row.gradeLabel
                         else -> ""
@@ -582,24 +602,26 @@ private fun PeerComparisonSheet(
     val comparable = peer.subjectScores.filter { it.currentUserScore != null && it.score != null }
     val aheadCount = comparable.count { (it.deltaVsCurrentUser ?: 0.0) > 0.05 }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column {
                 Text(
-                    text = "Вы vs $shownName",
+                    text = "Ты vs $shownName",
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (comparable.isNotEmpty()) {
                     Text(
-                        text = "Вы выше по $aheadCount из ${comparable.size} общих предметов",
+                        text = "Ты выше по $aheadCount из ${comparable.size} общих курсов",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -621,7 +643,7 @@ private fun PeerComparisonSheet(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -642,12 +664,12 @@ private fun PeerComparisonSheet(
                                 )
                                 val myPart = item.currentUserScore?.let { sc ->
                                     val r = item.currentUserRank?.let { " (#$it)" }.orEmpty()
-                                    "Вы: ${fmtNum(sc)}$r"
-                                } ?: "Вы: —"
+                                    "Ты: ${fmtNum(sc)}$r"
+                                } ?: "Ты: —"
                                 val peerPart = item.score?.let { sc ->
                                     val r = if (item.rank > 0) " (#${item.rank})" else ""
-                                    "Друг.: ${fmtNum(sc)}$r"
-                                } ?: "Друг.: —"
+                                    "$shownName: ${fmtNum(sc)}$r"
+                                } ?: "$shownName: —"
                                 Text(
                                     text = "$myPart · $peerPart",
                                     style = MaterialTheme.typography.labelSmall,

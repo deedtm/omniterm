@@ -128,7 +128,7 @@ fun GlobalAiStatusBanner(
 
             is AiJobState.Completed -> {
                 LaunchedEffect(state.jobId) {
-                    delay(4_500L)
+                    delay(2_500L)
                     onDismiss()
                 }
                 val secStr = formatDurationSec(state.durationMs)

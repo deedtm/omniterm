@@ -38,8 +38,8 @@ object InboxPromptBuilder {
   "actions": [
     {
       "type": "CREATE_SUBJECT|UPDATE_SUBJECT_SETTINGS|MARK_COURSE_COMPLETED|DELETE_SUBJECT|ATTACH_SOURCE|UPSERT_MEMORY|RESOLVE_MEMORY|ADD_DEADLINE|COMPLETE_DEADLINE|ADJUST_METRIC|SET_TEMPERATURE",
-      "subjectId": "точный id предмета или null",
-      "subjectName": "название предмета",
+      "subjectId": "точный id курса или null",
+      "subjectName": "название курса",
       "newSubjectName": "только если переименовывают курс",
       "title": "короткий заголовок (до 70 символов)",
       "detail": "конкретная суть / баллы / ссылки / контекст",
@@ -72,12 +72,12 @@ object InboxPromptBuilder {
 }
 
 Правила (строго):
-1. НЕ плоди дубликаты! Перед созданием заметки проверь список «ТЕКУЩИЕ ЗАМЕТКИ» у предмета:
+1. НЕ плоди дубликаты! Перед созданием заметки проверь список «ТЕКУЩИЕ ЗАМЕТКИ» у курса:
    - Если новая инфа уточняет или заменяет существующую заметку с похожей темой — используй UPSERT_MEMORY с тем же topicKey и укажи старый id в replacesMemoryIds.
    - Если старое напоминание/статус больше неактуально (например КР прошла, работа проверена, вопрос закрыт) — обязательно добавь RESOLVE_MEMORY (id в replacesMemoryIds) и НЕ оставляй противоречий.
    - НЕ дублируй одно и то же изменение сразу в двух действиях (например UPDATE_SUBJECT_SETTINGS и UPSERT_MEMORY).
-2. ЗАВЕРШЕНИЕ КУРСА: Если написано, что курс закрыт / получен зачёт или итоговая оценка / семестр по предмету закончился — используй MARK_COURSE_COMPLETED с finalResultLabel.
-3. НЕ СОЗДАВАЙ ПРОШЛЫЕ И ДУБЛИРУЮЩИЕСЯ ДЕДЛАЙНЫ: ADD_DEADLINE только для будущих дат (>= «Сегодня»). Проверь список «ТЕКУЩИЕ ДЕДЛАЙНЫ» у предмета — если событие на эту дату/тему уже записано (даже другими словами), НЕ добавляй повторный ADD_DEADLINE! Если событие уже прошло — используй COMPLETE_DEADLINE или RESOLVE_MEMORY (и RESULT_OVERRIDE, если известен балл).
+2. ЗАВЕРШЕНИЕ КУРСА: Если написано, что курс закрыт / получен зачёт или итоговая оценка / семестр по курсу закончился — используй MARK_COURSE_COMPLETED с finalResultLabel.
+3. НЕ СОЗДАВАЙ ПРОШЛЫЕ И ДУБЛИРУЮЩИЕСЯ ДЕДЛАЙНЫ: ADD_DEADLINE только для будущих дат (>= «Сегодня»). Проверь список «ТЕКУЩИЕ ДЕДЛАЙНЫ» у курса — если событие на эту дату/тему уже записано (даже другими словами), НЕ добавляй повторный ADD_DEADLINE! Если событие уже прошло — используй COMPLETE_DEADLINE или RESOLVE_MEMORY (и RESULT_OVERRIDE, если известен балл).
 4. ПРИОРИТЕТ В TELEGRAM: Пометка [АДМИН/ПРЕПОД] авторитетна; догадки [студент] не считай официальным фактом.
 5. ИСТОЧНИКИ И РАСПИСАНИЕ: Для постоянных ссылок (таблица, сайт курса, Git) — ATTACH_SOURCE. Для импорта новых курсов из расписания — CREATE_SUBJECT. Для разовой таблицы результатов одной КР — UPSERT_MEMORY с memoryCategory="RESULT_OVERRIDE".
 6. Внутри строк используй «ёлочки» вместо двойных кавычек.
@@ -92,7 +92,7 @@ object InboxPromptBuilder {
         val user = buildString {
             appendLine("Сегодня: $todayIsoDate")
             appendLine()
-            appendLine("=== ПРЕДМЕТЫ СТУДЕНТА ===")
+            appendLine("=== КУРСЫ СТУДЕНТА ===")
             subjects.forEach { subj ->
                 val metrics = metricsBySubjectId[subj.id].orEmpty()
                 val mStr = if (metrics.isNotEmpty()) {

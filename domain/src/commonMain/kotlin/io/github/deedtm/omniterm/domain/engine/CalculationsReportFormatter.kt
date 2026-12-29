@@ -45,7 +45,7 @@ object CalculationsReportFormatter {
             appendLine("- Дата расчёта: $todayDate")
             val groupDisplay = when {
                 profile.groupCode.isBlank() -> "не указана"
-                anonymizePersonalInfo -> PromptAnonymizer.TARGET_GROUP_TOKEN
+                anonymizePersonalInfo -> "скрыта"
                 else -> profile.groupCode
             }
             appendLine("- Группа: $groupDisplay")
@@ -64,9 +64,9 @@ object CalculationsReportFormatter {
 
             appendLine("## 1. Сводная таблица приоритетов")
             if (orderedIds.isEmpty()) {
-                appendLine("_Предметы ещё не добавлены._")
+                appendLine("_Курсы ещё не добавлены._")
             } else {
-                appendLine("| Предмет | Статус | Срочность | Фокус % | Экзамен | След. сдача | Причины |")
+                appendLine("| Курс | Статус | Срочность | Фокус % | Экзамен | След. сдача | Причины |")
                 appendLine("|---|---|---:|---:|---|---|---|")
                 orderedIds.forEach { sid ->
                     val subj = subjectsById[sid]
@@ -86,7 +86,7 @@ object CalculationsReportFormatter {
             }
             appendLine()
 
-            appendLine("## 2. Подробности по предметам")
+            appendLine("## 2. Подробности по курсам")
             if (orderedIds.isEmpty()) {
                 appendLine("_Нет данных._")
             } else {
@@ -188,7 +188,7 @@ object CalculationsReportFormatter {
         profile: StudentProfile,
         anonymize: Boolean,
     ) = with(sb) {
-        val title = score?.subjectName ?: state?.subjectName ?: subject?.name ?: "Предмет"
+        val title = score?.subjectName ?: state?.subjectName ?: subject?.name ?: "Курс"
         val formatStr = subject?.displayTargetLabel ?: state?.targetGrade ?: "—"
         val imp = (state?.rules ?: subject?.rules)?.importance?.labelRu ?: "—"
         val manualTemp = (state?.rules ?: subject?.rules)?.manualTemperature?.let { ", статус: ${it.labelRu} (вручную)" }.orEmpty()
@@ -231,7 +231,7 @@ object CalculationsReportFormatter {
 
         val notes = (state?.rules ?: subject?.rules)?.freeformNotes.orEmpty()
         if (notes.isNotBlank()) {
-            appendLine("- Заметки по предмету: ${maskText(notes, profile, anonymize)}")
+            appendLine("- Заметки по курсу: ${maskText(notes, profile, anonymize)}")
         }
 
         val metrics = state?.metrics.orEmpty()
@@ -368,7 +368,7 @@ object CalculationsReportFormatter {
         }
         val groupDisp = when {
             g.matchedGroup.isBlank() -> "—"
-            anonymize -> PromptAnonymizer.TARGET_GROUP_TOKEN
+            anonymize -> "скрыта"
             else -> g.matchedGroup
         }
         val scoreStr = g.studentScore?.let { formatNum(it, 2) } ?: "—"

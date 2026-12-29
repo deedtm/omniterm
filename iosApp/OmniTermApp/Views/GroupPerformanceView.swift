@@ -32,10 +32,6 @@ struct GroupPerformanceView: View {
                         .frame(height: 130)
                         .padding(.vertical, 4)
                     }
-
-                    Text("Хранится только на устройстве. Не отправляется в облачный ИИ и бэкапы.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("Рейтинг группы (\(roster.peers.count))") {
@@ -77,7 +73,7 @@ struct GroupPerformanceView: View {
                     Button {
                         hideNames.toggle()
                     } label: {
-                        Label(hideNames ? "Показать" : "Скрыть имена", systemImage: hideNames ? "eye" : "eye.slash")
+                        Label(hideNames ? "Показать имена" : "Скрыть имена", systemImage: hideNames ? "eye" : "eye.slash")
                     }
                 }
             }

@@ -38,7 +38,7 @@ class GroupOverviewAggregatorTest {
             rankedCount = 4,
             peers = listOf(
                 GroupPeerEntry(1, "Ковалёв Артем", "Студент #1", false, totalScore = 90.0),
-                GroupPeerEntry(2, "Иванов Иван", "Вы", true, totalScore = 80.0),
+                GroupPeerEntry(2, "Иванов Иван", "Ты", true, totalScore = 80.0),
                 GroupPeerEntry(3, "Петров Пётр", "Студент #2", false, totalScore = 70.0),
                 GroupPeerEntry(4, "Сидоров Сергей", "Студент #3", false, totalScore = 50.0),
             ),
@@ -53,7 +53,7 @@ class GroupOverviewAggregatorTest {
             currentUserRank = 1,
             rankedCount = 3,
             peers = listOf(
-                GroupPeerEntry(1, "Иванов Иван", "Вы", true, totalScore = 45.0),
+                GroupPeerEntry(1, "Иванов Иван", "Ты", true, totalScore = 45.0),
                 // Same classmate as rosterA with full patronymic and ye/yo difference
                 GroupPeerEntry(2, "Ковалев Артем Андреевич", "Студент #1", false, totalScore = 35.0),
                 GroupPeerEntry(3, "Петров Пётр", "Студент #2", false, totalScore = 25.0),
@@ -71,7 +71,7 @@ class GroupOverviewAggregatorTest {
             peers = listOf(
                 // Outlier appearing in only 1 of 3 subjects with top score -> ranked behind full-coverage peers
                 GroupPeerEntry(1, "Гость Алексей", "Студент #1", false, totalScore = 30.0),
-                GroupPeerEntry(2, "Иванов Иван", "Вы", true, totalScore = 24.0),
+                GroupPeerEntry(2, "Иванов Иван", "Ты", true, totalScore = 24.0),
                 GroupPeerEntry(3, "Ковалёв Артем", "Студент #2", false, totalScore = 18.0),
                 GroupPeerEntry(4, "Петров Пётр", "Студент #3", false, totalScore = 10.0),
             ),
@@ -116,13 +116,13 @@ class GroupOverviewAggregatorTest {
         assertEquals(1, overview.currentUserOverallRank)
         val guest = overview.rankedPeers.first { it.displayName.contains("Гость") }
         assertTrue(guest.overallRank > overview.currentUserOverallRank!!)
-        assertEquals("Вы", overview.rankedPeers.first { it.isCurrentUser }.anonymizedLabel)
+        assertEquals("Ты", overview.rankedPeers.first { it.isCurrentUser }.anonymizedLabel)
     }
 
     @Test
-    fun `competition ranking assigns 1 1 3 for both per-subject cached rosters and cross-subject ties`() {
+    fun `dense ranking assigns 1 1 2 for both per-subject cached rosters and cross-subject ties`() {
         val subjA = Subject(id = "a", name = "Анализ", targetGrade = "5", colorHex = 0xFF4F46E5L)
-        // Cached roster with legacy dense ranks (1, 1, 2, 3) -> must normalize to (1, 1, 3, 4)
+        // Cached roster with legacy competition ranks (1, 1, 3, 4) -> must normalize to (1, 1, 2, 3)
         val cachedRoster = GroupRosterSnapshot(
             sourceId = "srcA",
             subjectId = "a",
@@ -130,19 +130,19 @@ class GroupOverviewAggregatorTest {
             groupCode = "TEST101",
             maxScore = 100.0,
             medianScore = 80.0,
-            currentUserRank = 2,
+            currentUserRank = 3,
             rankedCount = 4,
             peers = listOf(
                 GroupPeerEntry(1, "Альфа", "Студент #1", false, totalScore = 90.0),
                 GroupPeerEntry(1, "Бета", "Студент #2", false, totalScore = 90.0),
-                GroupPeerEntry(2, "Иванов Иван", "Вы", true, totalScore = 70.0),
-                GroupPeerEntry(3, "Гамма", "Студент #3", false, totalScore = 50.0),
+                GroupPeerEntry(3, "Иванов Иван", "Ты", true, totalScore = 70.0),
+                GroupPeerEntry(4, "Гамма", "Студент #3", false, totalScore = 50.0),
             ),
         )
 
         val normalized = GroupOverviewAggregator.normalizeRosterDenseRanks(cachedRoster)
-        assertEquals(listOf(1, 1, 3, 4), normalized.peers.map { it.rank })
-        assertEquals(3, normalized.currentUserRank)
+        assertEquals(listOf(1, 1, 2, 3), normalized.peers.map { it.rank })
+        assertEquals(2, normalized.currentUserRank)
 
         val overview = GroupOverviewAggregator.aggregateMapped(
             subjects = listOf(subjA),
@@ -150,7 +150,7 @@ class GroupOverviewAggregatorTest {
             rosters = listOf(cachedRoster),
             userGroupCode = "TEST101",
         )
-        assertEquals(listOf(1, 1, 3, 4), overview.rankedPeers.map { it.overallRank })
-        assertEquals(3, overview.currentUserOverallRank)
+        assertEquals(listOf(1, 1, 2, 3), overview.rankedPeers.map { it.overallRank })
+        assertEquals(2, overview.currentUserOverallRank)
     }
 }

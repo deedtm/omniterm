@@ -27,10 +27,10 @@ struct GroupOverviewView: View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(overview.groupCode.isEmpty ? "Сводка семестра" : "Группа \(overview.groupCode)")
+                        HStack(spacing: 6) {
+                            Text(overview.groupCode.isEmpty ? "Сводка" : "Группа \(overview.groupCode)")
                                 .font(.headline)
-                            Text("Локально · не отправляется в облачный ИИ и бэкапы")
+                            Image(systemName: "lock.fill")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -38,7 +38,7 @@ struct GroupOverviewView: View {
                         Button {
                             hideNames.toggle()
                         } label: {
-                            Label(hideNames ? "Показать" : "Скрыть", systemImage: hideNames ? "eye" : "eye.slash")
+                            Label(hideNames ? "Показать имена" : "Скрыть имена", systemImage: hideNames ? "eye" : "eye.slash")
                                 .font(.caption.weight(.medium))
                         }
                         .buttonStyle(.bordered)
@@ -67,7 +67,7 @@ struct GroupOverviewView: View {
 
             Section("Все мои результаты (\(overview.personalResults.count))") {
                 if overview.personalResults.isEmpty {
-                    Text("Добавьте курсы и подключите таблицы — здесь соберутся все ваши итоги.")
+                    Text("Добавь курсы и подключи таблицы — здесь соберутся итоги.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -89,7 +89,7 @@ struct GroupOverviewView: View {
                 if !overview.rostersBySubject.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            filterPill(title: "Все предметы", isSelected: selectedSubjectId == nil) {
+                            filterPill(title: "Все курсы", isSelected: selectedSubjectId == nil) {
                                 selectedSubjectId = nil
                             }
                             ForEach(overview.rostersBySubject, id: \.subjectId) { roster in
@@ -105,7 +105,7 @@ struct GroupOverviewView: View {
                 }
 
                 if overview.rankedPeers.isEmpty {
-                    Text("Синхронизируйте таблицы с оценками группы, чтобы увидеть общий рейтинг и сравнить себя с одногруппниками.")
+                    Text("Подключи и обнови таблицы, чтобы увидеть рейтинг группы.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else if let roster = selectedRoster {
@@ -179,7 +179,7 @@ struct GroupOverviewView: View {
                                         .foregroundStyle(peer.isCurrentUser ? Color.accentColor : .primary)
                                         .lineLimit(1)
                                     let avgRankPart = peer.averageRank.map { " · ср. #\(fmtScore(Double($0.floatValue)))" } ?? ""
-                                    Text("\(peer.subjectsCoveredCount)/\(peer.totalGroupSubjectsCount) предм.\(avgRankPart)")
+                                    Text("\(peer.subjectsCoveredCount)/\(peer.totalGroupSubjectsCount) курс.\(avgRankPart)")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -226,8 +226,12 @@ struct GroupOverviewView: View {
                     Text(primaryScoreText(row))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                     if let delta = row.deltaFromMedian?.doubleValue {
-                        let sign = delta >= 0 ? "+" : ""
-                        Text("\(sign)\(fmtScore(delta)) к мед.")
+                        let label: String = {
+                            if abs(delta) < 0.05 { return "= мед." }
+                            let sign = delta > 0 ? "+" : ""
+                            return "\(sign)\(fmtScore(delta)) к мед."
+                        }()
+                        Text(label)
                             .font(.caption2.weight(.medium).monospacedDigit())
                             .foregroundStyle(delta >= 0 ? OmniCalmPalette.completed : .orange)
                     } else if row.score != nil && !row.gradeLabel.isEmpty {
@@ -343,26 +347,27 @@ private struct PeerComparisonSheetView: View {
             List {
                 if !comparable.isEmpty {
                     Section {
-                        Text("Вы выше по \(aheadCount) из \(comparable.count) общих предметов")
+                        Text("Ты выше по \(aheadCount) из \(comparable.count) общих курсов")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section("Сравнение по предметам") {
+                Section("Сравнение по курсам") {
                     ForEach(peer.subjectScores, id: \.subjectId) { item in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.subjectName)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
+                                let peerName = hideNames ? peer.anonymizedLabel : peer.displayName
                                 let myPart = item.currentUserScore.map { sc in
                                     let r = item.currentUserRank.map { " (#\($0.intValue))" } ?? ""
-                                    return "Вы: \(fmt(sc.doubleValue))\(r)"
-                                } ?? "Вы: —"
+                                    return "Ты: \(fmt(sc.doubleValue))\(r)"
+                                } ?? "Ты: —"
                                 let peerPart = item.score.map { sc in
                                     let r = item.rank > 0 ? " (#\(item.rank))" : ""
-                                    return "Сравн.: \(fmt(sc.doubleValue))\(r)"
-                                } ?? "Сравн.: —"
+                                    return "\(peerName): \(fmt(sc.doubleValue))\(r)"
+                                } ?? "\(peerName): —"
                                 Text("\(myPart) · \(peerPart)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -379,7 +384,7 @@ private struct PeerComparisonSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Вы vs \(hideNames ? peer.anonymizedLabel : peer.displayName)")
+            .navigationTitle("Ты vs \(hideNames ? peer.anonymizedLabel : peer.displayName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

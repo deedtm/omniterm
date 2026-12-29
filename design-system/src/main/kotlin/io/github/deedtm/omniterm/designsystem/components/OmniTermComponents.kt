@@ -202,6 +202,7 @@ fun GroupPercentileBar(
     groupMax: Double?,
     groupCode: String,
     peerCount: Int,
+    showScoreLabel: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -214,27 +215,28 @@ fun GroupPercentileBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val leftText = if (studentScore != null) {
-                "Балл: ${formatCompact(studentScore)}"
-            } else {
-                "Балл не найден"
+            if (showScoreLabel) {
+                val leftText = if (studentScore != null) {
+                    "Балл: ${formatCompact(studentScore)}"
+                } else {
+                    "Нет балла"
+                }
+                Text(
+                    text = leftText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(8.dp))
             }
-            val rightText = buildString {
-                if (groupCode.isNotBlank()) append("$groupCode ")
-                if (peerCount > 0) append("(n=$peerCount)")
-                if (groupMedian != null) append(" · мед. ${formatCompact(groupMedian)}")
-                if (studentPercentile != null) append(" · ${(studentPercentile * 100f).roundToInt()}%")
+            val rightParts = buildList {
+                if (groupMedian != null) add("мед. ${formatCompact(groupMedian)}")
+                if (studentPercentile != null) add("выше ${(studentPercentile * 100f).roundToInt()}%")
+                if (peerCount > 0 && !showScoreLabel) add("$peerCount чел.")
             }
             Text(
-                text = leftText,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = rightText.trim(),
+                text = rightParts.joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -266,141 +268,6 @@ fun GroupPercentileBar(
                 )
             }
         }
-    }
-}
-
-data class FocusSlice(
-    val name: String,
-    val sharePercent: Int,
-    val colorHex: Long,
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun FocusShareBar(
-    slices: List<FocusSlice>,
-    modifier: Modifier = Modifier,
-) {
-    val active = slices.filter { it.sharePercent > 0 }
-    val total = active.sumOf { it.sharePercent }.coerceAtLeast(1).toFloat()
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            active.forEach { slice ->
-                Box(
-                    modifier = Modifier
-                        .weight(slice.sharePercent / total)
-                        .height(10.dp)
-                        .background(Color(slice.colorHex)),
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            active.take(4).forEach { slice ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(Color(slice.colorHex)),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "${slice.name} ${slice.sharePercent}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun StalePlanBanner(
-    onRegenerateAiPlan: () -> Unit,
-    onSyncOnly: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    ElevatedCard(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-        ),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Данные обновились",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Приоритеты уже пересчитаны. Можно обновить AI-план.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onRegenerateAiPlan) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Обновить план", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                }
-                TextButton(onClick = onSyncOnly) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Синхр.", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TokenCostChip(
-    providerLabel: String,
-    modelId: String,
-    promptTokens: Int,
-    cachedPromptTokens: Int,
-    completionTokens: Int,
-    estimatedCostUsd: Double,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
-    ) {
-        val cacheInfo = if (cachedPromptTokens > 0) " (кэш:$cachedPromptTokens)" else ""
-        val costText = if (estimatedCostUsd <= 0.0) {
-            "локально"
-        } else {
-            String.format(Locale.US, "$%.4f", estimatedCostUsd)
-        }
-        Text(
-            text = "$providerLabel · $modelId · $promptTokens$cacheInfo+$completionTokens ток. · $costText",
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
     }
 }
 
@@ -470,9 +337,12 @@ fun EmptyStateCard(
 fun ExpressiveHeroStatusCard(
     temperature: CourseTemperature,
     headline: String,
-    summary: String,
+    summary: String = "",
     badgeText: String = "",
+    showExpandIndicator: Boolean = false,
+    isExpanded: Boolean = false,
     onClick: (() -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     expandedContent: (@Composable () -> Unit)? = null,
 ) {
@@ -484,6 +354,14 @@ fun ExpressiveHeroStatusCard(
     }
     val fg = MaterialTheme.colorScheme.onSurface
     val bg = MaterialTheme.colorScheme.surfaceContainerLow
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "hero_chevron",
+    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -500,8 +378,8 @@ fun ExpressiveHeroStatusCard(
         enabled = onClick != null,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (badgeText.isNotBlank()) {
                 Surface(
@@ -519,13 +397,32 @@ fun ExpressiveHeroStatusCard(
                     )
                 }
             }
-            Text(
-                text = headline,
-                style = MaterialTheme.typography.headlineMedium,
-                color = fg,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                trailingAction?.invoke()
+                if (showExpandIndicator) {
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = if (isExpanded) "Скрыть" else "Подробнее",
+                        tint = accent,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(chevronRotation),
+                    )
+                }
+            }
             if (summary.isNotBlank()) {
                 Text(
                     text = summary,

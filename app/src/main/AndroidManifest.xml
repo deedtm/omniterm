@@ -101,6 +101,14 @@
                 android:resource="@xml/omniterm_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".worker.MarkTaskDoneReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.deedtm.omniterm.ACTION_MARK_TASK_DONE" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="io.github.deedtm.omniterm.data.worker.AiExecutionForegroundService"
             android:exported="false"
