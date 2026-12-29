@@ -64,7 +64,7 @@ struct RootTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, showFloatingInboxButton ? 118 : 64)
+            .padding(.bottom, 64)
             .animation(.spring(duration: 0.3), value: store.toastMessage)
         }
         .sheet(isPresented: $bindableStore.showInboxSheet) {

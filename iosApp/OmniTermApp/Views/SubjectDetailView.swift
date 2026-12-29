@@ -257,7 +257,7 @@ struct SubjectDetailView: View {
     private var overviewSections: some View {
         Section {
             HStack(spacing: 8) {
-                Text({
+                Text({ () -> String in
                     let isPassFail = liveSubject.effectiveAssessmentFormat == .passFail
                     let target = liveSubject.displayTargetLabel
                     if let exam = liveSubject.examEpochDay {

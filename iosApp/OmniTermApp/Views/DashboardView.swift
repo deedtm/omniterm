@@ -189,7 +189,7 @@ struct DashboardView: View {
         }
     }
 
-    private func aiTasksCard(_ tasks: [PrioritizedTask]) -> some View {
+    private func aiTasksCard(_ tasks: [PlannedAction]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Сейчас")
                 .font(.headline)
